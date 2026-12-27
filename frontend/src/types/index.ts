@@ -1,0 +1,523 @@
+// Shared API types. These mirror the JSON returned by the Flask backend.
+
+export type UserRole = "citizen" | "authority" | "admin";
+export type DamageType = "D00" | "D10" | "D20" | "D40" | "unknown";
+export type SeverityLevel = "low" | "medium" | "high" | "critical";
+export type ReportStatus =
+  | "submitted"
+  | "under_review"
+  | "linked_to_ticket"
+  | "resolved"
+  | "rejected"
+  | "withdrawn";
+export type TicketStatus =
+  | "open"
+  | "triaged"
+  | "assigned"
+  | "in_progress"
+  | "resolved"
+  | "closed"
+  | "rejected";
+export type TicketPriority = "low" | "medium" | "high" | "critical";
+export type AssignmentStatus = "assigned" | "accepted" | "completed" | "cancelled";
+export type EvidenceType = "completion" | "verification" | "inspection";
+export type NotificationType = "report_update" | "ticket_update" | "assignment" | "system";
+export type Tone = "neutral" | "info" | "success" | "warning" | "danger" | "brand";
+export type ReportProcessingStatus = "no_images" | "queued" | "processing" | "completed" | "failed";
+export type PredictionDecision = "damage_detected" | "no_damage_detected" | "manual_review" | "failed";
+export type InferenceDecision = PredictionDecision | null;
+
+export interface GeoPoint {
+  latitude: number;
+  longitude: number;
+}
+
+export interface TokenPair {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+}
+
+export interface UserProfile {
+  user_id: string;
+  avatar_url: string | null;
+  preferred_language: string;
+  notification_preferences: Record<string, unknown>;
+}
+
+export interface JurisdictionSummary {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export interface Jurisdiction extends JurisdictionSummary {
+  description: string | null;
+  center: GeoPoint | null;
+  boundary: unknown;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface User {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string | null;
+  role: UserRole;
+  jurisdiction_id: string | null;
+  jurisdiction: JurisdictionSummary | null;
+  permissions: string[];
+  is_active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+  profile?: UserProfile | null;
+}
+
+export interface UserSummary {
+  id: string;
+  full_name: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface RoadSegmentSummary {
+  id: string;
+  name: string;
+  road_code: string | null;
+  jurisdiction_id: string;
+}
+
+export interface RoadSegment extends RoadSegmentSummary {
+  road_class: string | null;
+  geometry: unknown;
+  length_m: number | null;
+  is_active: boolean;
+  jurisdiction: JurisdictionSummary | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReportImage {
+  id: string;
+  report_id: string;
+  storage_provider: string;
+  storage_path: string;
+  original_filename: string | null;
+  mime_type: string | null;
+  size_bytes: number | null;
+  checksum_sha256: string | null;
+  is_primary: boolean;
+  created_at: string;
+  url: string | null;
+}
+
+export interface TicketRef {
+  id: string;
+  ticket_number: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+}
+
+export interface BoundingBox {
+  class_id: number;
+  class_code: string;
+  class_label: string;
+  confidence: number;
+  x_min: number;
+  y_min: number;
+  x_max: number;
+  y_max: number;
+  width: number;
+  height: number;
+}
+
+export interface ImageQualityWarning {
+  code: string;
+  severity: "severe" | "warning" | string;
+  message: string;
+  metric?: number;
+  image_id?: string;
+}
+
+export interface ManualReviewState {
+  requested: boolean;
+  requested_at: string | null;
+  reason: string | null;
+  requested_by: string | null;
+}
+
+export interface PredictionSummary {
+  status: string | null;
+  decision: InferenceDecision;
+  decision_message: string | null;
+  detected_damage: boolean | null;
+  detected_damage_type: string | null;
+  damage_categories: string[];
+  requires_manual_review: boolean;
+  annotated_preview_url: string | null;
+  inference_duration_ms: number | null;
+}
+
+export interface InferenceJobInfo {
+  id: string;
+  job_key: string;
+  report_id: string;
+  report_image_id: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  worker_id: string | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReportStatusResponse {
+  report_id: string;
+  reference_code: string;
+  processing_status: ReportProcessingStatus;
+  requires_manual_review: boolean;
+  manual_review: ManualReviewState;
+  images_total: number;
+  images_processed: number;
+  jobs: InferenceJobInfo[];
+  predictions_count: number;
+  updated_at: string | null;
+}
+
+export interface PredictionImageEntry {
+  image_id: string;
+  url: string | null;
+  is_primary: boolean;
+  job_status: string | null;
+  job_attempts: number;
+  prediction: {
+    status: string;
+    decision: PredictionDecision;
+    decision_message: string | null;
+    detected_damage: boolean | null;
+    detected_damage_type: string | null;
+    damage_categories: string[];
+    decision_reasons: { code: string; message: string }[];
+    requires_manual_review: boolean;
+    error_message: string | null;
+    annotated_preview_url: string | null;
+  } | null;
+}
+
+export interface ReportPredictions {
+  report_id: string;
+  reference_code: string;
+  processing_status: ReportProcessingStatus;
+  decision: InferenceDecision;
+  decision_message: string | null;
+  detected_damage: boolean | null;
+  detected_damage_type: string | null;
+  damage_categories: string[];
+  bounding_boxes: BoundingBox[];
+  class_labels: string[];
+  confidence_scores: number[];
+  ensemble_metadata: Record<string, unknown>;
+  model_versions: Record<string, unknown>;
+  inference_duration: { milliseconds: number; seconds: number; per_image: { image_id: string; milliseconds: number }[] } | null;
+  image_quality_warnings: ImageQualityWarning[];
+  requires_manual_review: boolean;
+  manual_review: ManualReviewState;
+  annotated_preview_url: string | null;
+  annotated_previews: { image_id: string; url: string }[];
+  images: PredictionImageEntry[];
+  jobs: InferenceJobInfo[];
+  updated_at: string | null;
+}
+
+export interface Report {
+  id: string;
+  reference_code: string;
+  reporter_id: string;
+  reporter: UserSummary | null;
+  jurisdiction_id: string | null;
+  jurisdiction: JurisdictionSummary | null;
+  road_segment_id: string | null;
+  road_segment: RoadSegmentSummary | null;
+  description: string | null;
+  damage_type: DamageType;
+  severity_claim: SeverityLevel | null;
+  location: GeoPoint | null;
+  address_text: string | null;
+  status: ReportStatus;
+  processing_status: ReportProcessingStatus;
+  requires_manual_review: boolean;
+  manual_review: ManualReviewState;
+  submitted_at: string;
+  created_at: string;
+  updated_at: string;
+  images: ReportImage[];
+  ticket: TicketRef | null;
+  prediction: PredictionSummary | null;
+}
+
+export interface TicketSummary {
+  id: string;
+  ticket_number: string;
+  title: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+  priority_score: number | null;
+  verified_severity: SeverityLevel | null;
+  damage_type: DamageType;
+  jurisdiction_id: string;
+  jurisdiction: JurisdictionSummary | null;
+  road_segment: RoadSegmentSummary | null;
+  report_count: number;
+  location: GeoPoint | null;
+  sla_due_at: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+  assignee: UserSummary | null;
+}
+
+export interface TicketAssignment {
+  id: string;
+  ticket_id: string;
+  assignee_id: string;
+  assignee: UserSummary | null;
+  assigned_by: string | null;
+  assigner: UserSummary | null;
+  status: AssignmentStatus;
+  notes: string | null;
+  assigned_at: string;
+  accepted_at: string | null;
+  completed_at: string | null;
+}
+
+export interface StatusHistoryEntry {
+  id: string;
+  ticket_id: string;
+  from_status: TicketStatus | null;
+  to_status: TicketStatus;
+  changed_by: string | null;
+  changed_by_user: UserSummary | null;
+  reason: string | null;
+  details: Record<string, unknown> | null;
+  changed_at: string;
+}
+
+export interface RepairEvidence {
+  id: string;
+  ticket_id: string;
+  assignment_id: string | null;
+  uploaded_by: string | null;
+  evidence_type: EvidenceType;
+  storage_provider: string;
+  storage_path: string;
+  original_filename: string | null;
+  mime_type: string | null;
+  note: string | null;
+  location: GeoPoint | null;
+  captured_at: string | null;
+  created_at: string;
+  url: string | null;
+}
+
+export interface TicketReportEntry {
+  id: string;
+  reference_code: string;
+  status: ReportStatus;
+  damage_type: DamageType;
+  severity_claim: SeverityLevel | null;
+  description: string | null;
+  location: GeoPoint | null;
+  submitted_at: string;
+  reporter: UserSummary | null;
+  images: ReportImage[];
+  is_primary: boolean;
+  linked_at: string;
+}
+
+export interface Ticket extends TicketSummary {
+  description: string | null;
+  severity_score: number | null;
+  first_reported_at: string | null;
+  last_reported_at: string | null;
+  creator: UserSummary | null;
+  reports: TicketReportEntry[];
+  assignments: TicketAssignment[];
+  status_history: StatusHistoryEntry[];
+  evidence: RepairEvidence[];
+}
+
+export interface Notification {
+  id: string;
+  user_id: string;
+  type: NotificationType;
+  title: string;
+  body: string | null;
+  entity_type: string | null;
+  entity_id: string | null;
+  is_read: boolean;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface ScoringFactor {
+  id: string;
+  configuration_id: string;
+  factor_key: string;
+  label: string | null;
+  weight: number;
+  parameters: Record<string, unknown>;
+  description: string | null;
+}
+
+export interface ScoringConfiguration {
+  id: string;
+  name: string;
+  version: number;
+  description: string | null;
+  is_active: boolean;
+  effective_from: string | null;
+  effective_to: string | null;
+  factors: ScoringFactor[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScoringMeta {
+  factor_keys: string[];
+  default_factors: {
+    factor_key: string;
+    label: string;
+    weight: number;
+    description: string;
+    parameters: Record<string, unknown>;
+  }[];
+  priority_thresholds: Record<string, number>;
+  permissions: { key: string; description: string }[];
+}
+
+export interface AuditLogEntry {
+  id: number;
+  actor_id: string | null;
+  actor: UserSummary | null;
+  action: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  ip_address: string | null;
+  user_agent: string | null;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface Hotspot {
+  id: string;
+  name: string;
+  status: "active" | "monitoring" | "resolved";
+  risk_score: number | null;
+  jurisdiction_id: string;
+  jurisdiction: JurisdictionSummary | null;
+  center: GeoPoint | null;
+  radius_m: number | null;
+  report_count: number;
+  ticket_count: number;
+  created_at: string;
+}
+
+export interface AllocationSummary {
+  total_reports: number;
+  by_status: Record<string, number>;
+  linked_tickets: number;
+  unread_notifications: number;
+}
+
+export interface CitizenDashboardData {
+  summary: AllocationSummary;
+  recent_reports: Report[];
+}
+
+export interface AuthoritySummary {
+  total_tickets: number;
+  open_tickets: number;
+  critical_tickets: number;
+  resolved_tickets: number;
+  pending_reports: number;
+  active_hotspots: number;
+  team_members: number;
+  unread_notifications: number;
+}
+
+export interface MapPoint {
+  id: string;
+  ticket_number: string;
+  title: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+  priority_score: number | null;
+  location: GeoPoint;
+}
+
+export interface AuthorityDashboardData {
+  summary: AuthoritySummary;
+  tickets_by_status: Record<string, number>;
+  tickets_by_priority: Record<string, number>;
+  recent_tickets: TicketSummary[];
+  map_points: MapPoint[];
+}
+
+export interface AdminDashboardData {
+  summary: {
+    total_users: number;
+    total_reports: number;
+    total_tickets: number;
+    total_jurisdictions: number;
+    total_road_segments: number;
+    active_hotspots: number;
+  };
+  users_by_role: Record<string, number>;
+  tickets_by_status: Record<string, number>;
+  reports_by_status: Record<string, number>;
+  recent_audit: AuditLogEntry[];
+}
+
+export interface Pagination {
+  page: number;
+  per_page: number;
+  total: number;
+  pages: number;
+}
+
+export interface ApiMeta {
+  pagination?: Pagination;
+}
+
+export interface ApiErrorDetail {
+  field?: string;
+  message: string;
+}
+
+export interface ApiErrorEnvelope {
+  success: false;
+  error: {
+    code: string;
+    message: string;
+    details?: ApiErrorDetail[] | Record<string, unknown>;
+    [key: string]: unknown;
+  };
+}
+
+export interface ApiEnvelope<T> {
+  success: true;
+  data: T;
+  message?: string;
+  meta?: ApiMeta;
+}
+
+export interface Paged<T> {
+  items: T[];
+  pagination: Pagination;
+}
