@@ -1,0 +1,38 @@
+"""Hotspot endpoints for authority and administrator users."""
+from __future__ import annotations
+
+from flask import Blueprint, current_app, g, request
+
+from app.middleware.auth import authenticate
+from app.middleware.rbac import require_roles_or_permission
+from app.services import hotspot_service
+from app.utils.http import json_body
+from app.utils.responses import created_response, paginated_response, success_response
+from app.utils.validators import parse_pagination
+
+bp = Blueprint("hotspots", __name__)
+
+
+@bp.get("")
+@authenticate
+@require_roles_or_permission("hotspots.manage", "authority")
+def list_hotspots():
+    page, per_page = parse_pagination(
+        request.args, current_app.config["DEFAULT_PAGE_SIZE"], current_app.config["MAX_PAGE_SIZE"]
+    )
+    items, total = hotspot_service.list_hotspots(
+        g.current_user,
+        status=request.args.get("status") or None,
+        jurisdiction_id=request.args.get("jurisdiction_id") or None,
+        page=page,
+        per_page=per_page,
+    )
+    return paginated_response([item.to_dict() for item in items], page=page, per_page=per_page, total=total)
+
+
+@bp.post("")
+@authenticate
+@require_roles_or_permission("hotspots.manage", "authority")
+def create_hotspot():
+    hotspot = hotspot_service.create_hotspot(g.current_user, json_body())
+    return created_response(hotspot.to_dict(), message="Hotspot created.")

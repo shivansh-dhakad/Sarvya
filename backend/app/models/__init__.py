@@ -1,0 +1,71 @@
+"""SQLAlchemy models.
+
+Importing this package registers every model on `db.metadata`, which is what
+Alembic autogeneration and `db.create_all()` rely on.
+"""
+from app.models.base import SoftDeleteMixin, TimestampMixin, UUIDMixin, utcnow
+from app.models.enums import (
+    AssignmentStatus,
+    DamageType,
+    EvidenceType,
+    HotspotStatus,
+    InferenceJobStatus,
+    NotificationType,
+    PredictionDecision,
+    PredictionStatus,
+    ReportProcessingStatus,
+    ReportStatus,
+    SeverityLevel,
+    TicketPriority,
+    TicketStatus,
+    UserRole,
+    WorkerStatus,
+)
+from app.models.inference import InferenceJob, InferencePrediction, InferenceWorker
+from app.models.jurisdiction import Jurisdiction, RoadSegment
+from app.models.notification import AuditLog, Notification
+from app.models.report import Report, ReportImage
+from app.models.scoring import Hotspot, ScoringConfiguration, ScoringFactor
+from app.models.ticket import DamageTicket, RepairEvidence, TicketAssignment, TicketReport, TicketStatusHistory
+from app.models.user import User, UserProfile
+
+__all__ = [
+    "AssignmentStatus",
+    "AuditLog",
+    "DamageTicket",
+    "DamageType",
+    "EvidenceType",
+    "Hotspot",
+    "HotspotStatus",
+    "InferenceJob",
+    "InferenceJobStatus",
+    "InferencePrediction",
+    "InferenceWorker",
+    "Jurisdiction",
+    "Notification",
+    "PredictionDecision",
+    "PredictionStatus",
+    "ReportProcessingStatus",
+    "NotificationType",
+    "RepairEvidence",
+    "Report",
+    "ReportImage",
+    "ReportStatus",
+    "RoadSegment",
+    "ScoringConfiguration",
+    "ScoringFactor",
+    "SeverityLevel",
+    "SoftDeleteMixin",
+    "TicketAssignment",
+    "TicketPriority",
+    "TicketReport",
+    "TicketStatus",
+    "TicketStatusHistory",
+    "TimestampMixin",
+    "User",
+    "UserProfile",
+    "UserRole",
+    "UUIDMixin",
+    "WorkerStatus",
+    "utcnow",
+]

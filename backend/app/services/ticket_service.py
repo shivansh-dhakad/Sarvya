@@ -1,0 +1,657 @@
+"""Maintenance ticket workflow: creation, linking reports, assignment and status history."""
+from __future__ import annotations
+
+import secrets
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import selectinload
+
+from app.extensions import db
+from app.models import (
+    AssignmentStatus,
+    DamageTicket,
+    DamageType,
+    EvidenceType,
+    Jurisdiction,
+    NotificationType,
+    RepairEvidence,
+    Report,
+    ReportStatus,
+    RoadSegment,
+    SeverityLevel,
+    TicketAssignment,
+    TicketPriority,
+    TicketReport,
+    TicketStatus,
+    TicketStatusHistory,
+    User,
+    UserRole,
+    utcnow,
+)
+from app.models.enums import TICKET_STATUS_TRANSITIONS
+from app.services import audit_service, notification_service, scoring_service, storage_service
+from app.utils.errors import AuthorizationError, ConflictError, NotFoundError, ValidationError
+from app.utils.geo import make_point
+from app.utils.security import role_value
+from app.utils.validators import Validator, coerce_uuid
+
+TERMINAL_STATUSES = (TicketStatus.RESOLVED, TicketStatus.CLOSED, TicketStatus.REJECTED)
+
+
+def _generate_ticket_number() -> str:
+    year = datetime.now().year
+    for _ in range(10):
+        number = f"TKT-{year}-{secrets.randbelow(900000) + 100000}"
+        if db.session.scalar(select(DamageTicket.id).where(DamageTicket.ticket_number == number)) is None:
+            return number
+    raise RuntimeError("Could not generate a unique ticket number.")
+
+
+def _ticket_loaders():
+    return (
+        selectinload(DamageTicket.jurisdiction),
+        selectinload(DamageTicket.road_segment),
+        selectinload(DamageTicket.creator),
+        selectinload(DamageTicket.report_links).selectinload(TicketReport.report).selectinload(Report.reporter),
+        selectinload(DamageTicket.report_links).selectinload(TicketReport.report).selectinload(Report.images),
+        selectinload(DamageTicket.assignments).selectinload(TicketAssignment.assignee),
+        selectinload(DamageTicket.assignments).selectinload(TicketAssignment.assigner),
+        selectinload(DamageTicket.status_history).selectinload(TicketStatusHistory.changed_by_user),
+        selectinload(DamageTicket.evidence),
+    )
+
+
+def _assert_ticket_access(actor, ticket: DamageTicket) -> None:
+    role = role_value(actor.role)
+    if role == "admin":
+        return
+    if role == "authority":
+        if actor.jurisdiction_id is None or ticket.jurisdiction_id != actor.jurisdiction_id:
+            raise AuthorizationError("This ticket belongs to another jurisdiction.")
+        return
+    raise AuthorizationError("This action is not allowed for your role.")
+
+
+def _serialize_ticket(ticket: DamageTicket) -> dict:
+    data = ticket.to_dict()
+    for report in data.get("reports", []):
+        for image in report.get("images", []):
+            image["url"] = storage_service.get_image_url(image["storage_provider"], image["storage_path"])
+    for evidence in data.get("evidence", []):
+        evidence["url"] = storage_service.get_image_url(evidence["storage_provider"], evidence["storage_path"])
+    return data
+
+
+def get_ticket(actor, ticket_id) -> DamageTicket:
+    ticket = db.session.scalar(
+        select(DamageTicket).options(*_ticket_loaders()).where(
+            DamageTicket.id == coerce_uuid(ticket_id, "ticket_id"), DamageTicket.deleted_at.is_(None)
+        )
+    )
+    if ticket is None:
+        raise NotFoundError("Ticket not found.")
+    _assert_ticket_access(actor, ticket)
+    return ticket
+
+
+def serialize_ticket(ticket: DamageTicket) -> dict:
+    return _serialize_ticket(ticket)
+
+
+def _validate_report_ids(report_ids: list[str], jurisdiction_id) -> list[Report]:
+    if not report_ids:
+        return []
+    unique_ids = list(dict.fromkeys(report_ids))
+    try:
+        parsed = [uuid.UUID(report_id) for report_id in unique_ids]
+    except (ValueError, TypeError):
+        raise ValidationError("report_ids contains an invalid id.", details=[{"field": "report_ids", "message": "Invalid UUID."}])
+
+    reports = list(
+        db.session.scalars(
+            select(Report)
+            .options(selectinload(Report.reporter), selectinload(Report.images), selectinload(Report.ticket_link))
+            .where(Report.id.in_(parsed), Report.deleted_at.is_(None))
+        ).all()
+    )
+    if len(reports) != len(parsed):
+        raise ValidationError("One or more reports were not found.")
+    for report in reports:
+        if report.jurisdiction_id != jurisdiction_id:
+            raise ValidationError("All linked reports must belong to the ticket's jurisdiction.")
+        if report.ticket_link is not None:
+            raise ConflictError(f"Report {report.reference_code} is already linked to another ticket.")
+        if report.status == ReportStatus.WITHDRAWN:
+            raise ValidationError(f"Report {report.reference_code} was withdrawn and cannot be linked.")
+    # preserve the request order; first report becomes the primary report
+    by_id = {report.id: report for report in reports}
+    return [by_id[report_id] for report_id in parsed]
+
+
+def _severity_for_scoring(ticket: DamageTicket, reports: list[Report]) -> str | None:
+    if ticket.verified_severity is not None:
+        return ticket.verified_severity.value
+    return scoring_service.highest_severity(
+        [report.severity_claim.value if report.severity_claim else None for report in reports]
+    )
+
+
+def create_ticket(actor, payload: dict) -> DamageTicket:
+    validator = Validator(payload)
+    title = validator.string("title", required=True, min_len=3, max_len=200)
+    description = validator.string("description", max_len=5000)
+    damage_type = validator.enum("damage_type", DamageType, default=DamageType.UNKNOWN.value)
+    priority = validator.enum("priority", TicketPriority)
+    verified_severity = validator.enum("verified_severity", SeverityLevel)
+    jurisdiction_id = validator.uuid("jurisdiction_id")
+    road_segment_id = validator.uuid("road_segment_id")
+    latitude = validator.latitude(required=False)
+    longitude = validator.longitude(required=False)
+    report_ids = validator.list_of("report_ids", item_type=str, default=[])
+    validator.validate()
+
+    if (latitude is None) != (longitude is None):
+        raise ValidationError("latitude and longitude must be provided together.")
+
+    role = role_value(actor.role)
+    if role == "authority":
+        if actor.jurisdiction_id is None:
+            raise AuthorizationError("Your account is not assigned to a jurisdiction.")
+        if jurisdiction_id is None:
+            jurisdiction_id = actor.jurisdiction_id
+        elif jurisdiction_id != actor.jurisdiction_id:
+            raise AuthorizationError("You can only create tickets in your own jurisdiction.")
+    elif role == "admin":
+        if jurisdiction_id is None:
+            raise ValidationError(
+                "jurisdiction_id is required.",
+                details=[{"field": "jurisdiction_id", "message": "This field is required."}],
+            )
+    else:
+        raise AuthorizationError("This action is not allowed for your role.")
+
+    jurisdiction = db.session.scalar(
+        select(Jurisdiction).where(Jurisdiction.id == jurisdiction_id, Jurisdiction.deleted_at.is_(None))
+    )
+    if jurisdiction is None:
+        raise ValidationError("The selected jurisdiction does not exist.")
+
+    segment = None
+    if road_segment_id:
+        segment = db.session.scalar(
+            select(RoadSegment).where(RoadSegment.id == road_segment_id, RoadSegment.deleted_at.is_(None))
+        )
+        if segment is None:
+            raise ValidationError("The selected road segment does not exist.")
+        if segment.jurisdiction_id != jurisdiction.id:
+            raise ValidationError("The road segment does not belong to the selected jurisdiction.")
+
+    reports = _validate_report_ids(report_ids or [], jurisdiction.id)
+
+    if latitude is not None:
+        location = make_point(latitude, longitude)
+    elif reports:
+        location = next((report.location for report in reports if report.location is not None), None)
+    else:
+        location = None
+    if location is None:
+        raise ValidationError(
+            "Provide a ticket location or link at least one report that has a location.",
+            details=[{"field": "report_ids", "message": "No location available."}],
+        )
+
+    resolved_damage_type = damage_type
+    if resolved_damage_type == DamageType.UNKNOWN.value and reports:
+        for report in reports:
+            if report.damage_type and report.damage_type != DamageType.UNKNOWN:
+                resolved_damage_type = report.damage_type.value
+                break
+
+    submitted = [report.submitted_at for report in reports if report.submitted_at is not None]
+    first_reported = min(submitted) if submitted else None
+    last_reported = max(submitted) if submitted else None
+
+    score = scoring_service.calculate_score(
+        damage_type=resolved_damage_type,
+        severity_claim=verified_severity
+        or scoring_service.highest_severity(
+            [report.severity_claim.value if report.severity_claim else None for report in reports]
+        ),
+        report_count=len(reports) or 1,
+        last_reported_at=last_reported,
+    )
+
+    ticket = DamageTicket(
+        ticket_number=_generate_ticket_number(),
+        jurisdiction_id=jurisdiction.id,
+        road_segment_id=segment.id if segment else None,
+        title=title,
+        description=description,
+        location=location,
+        damage_type=DamageType(resolved_damage_type),
+        status=TicketStatus.OPEN,
+        priority=TicketPriority(priority) if priority else score["priority"],
+        priority_score=Decimal(str(score["score"])),
+        severity_score=Decimal(str(score["score"])),
+        verified_severity=SeverityLevel(verified_severity) if verified_severity else None,
+        report_count=len(reports),
+        first_reported_at=first_reported,
+        last_reported_at=last_reported,
+        created_by=actor.id,
+    )
+    db.session.add(ticket)
+    db.session.flush()
+
+    for index, report in enumerate(reports):
+        db.session.add(
+            TicketReport(
+                ticket_id=ticket.id,
+                report_id=report.id,
+                linked_by=actor.id,
+                is_primary=index == 0,
+            )
+        )
+        report.status = ReportStatus.LINKED_TO_TICKET
+        notification_service.notify(
+            report.reporter_id,
+            title="Your report was linked to a maintenance ticket",
+            body=f"Report {report.reference_code} is now tracked under ticket {ticket.ticket_number}.",
+            type=NotificationType.REPORT_UPDATE,
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+        )
+
+    db.session.add(
+        TicketStatusHistory(
+            ticket_id=ticket.id,
+            from_status=None,
+            to_status=TicketStatus.OPEN,
+            changed_by=actor.id,
+            reason="Ticket created",
+            details={
+                "priority_score": score["score"],
+                "priority": ticket.priority.value,
+                "scoring_configuration_version": score["configuration_version"],
+                "score_components": score["components"],
+            },
+        )
+    )
+    audit_service.log(
+        "ticket.create", entity_type="ticket", entity_id=str(ticket.id),
+        details={
+            "ticket_number": ticket.ticket_number,
+            "priority": ticket.priority.value,
+            "priority_score": score["score"],
+            "linked_reports": len(reports),
+        },
+    )
+    db.session.commit()
+    return get_ticket(actor, ticket.id)
+
+
+def list_tickets(actor, *, status: str | None = None, priority: str | None = None,
+                 jurisdiction_id: str | None = None, search: str | None = None,
+                 page: int = 1, per_page: int = 20) -> tuple[list[DamageTicket], int]:
+    conditions = [DamageTicket.deleted_at.is_(None)]
+    role = role_value(actor.role)
+    if role == "authority":
+        if actor.jurisdiction_id is None:
+            return [], 0
+        conditions.append(DamageTicket.jurisdiction_id == actor.jurisdiction_id)
+    elif role == "admin":
+        if jurisdiction_id:
+            conditions.append(DamageTicket.jurisdiction_id == coerce_uuid(jurisdiction_id, "jurisdiction_id"))
+    else:
+        raise AuthorizationError("This action is not allowed for your role.")
+
+    if status:
+        try:
+            conditions.append(DamageTicket.status == TicketStatus(status))
+        except ValueError:
+            raise ValidationError("Invalid status filter.")
+    if priority:
+        try:
+            conditions.append(DamageTicket.priority == TicketPriority(priority))
+        except ValueError:
+            raise ValidationError("Invalid priority filter.")
+    if search:
+        pattern = f"%{search.strip()}%"
+        conditions.append(or_(DamageTicket.ticket_number.ilike(pattern), DamageTicket.title.ilike(pattern)))
+
+    total = db.session.scalar(select(func.count()).select_from(DamageTicket).where(*conditions)) or 0
+    items = db.session.scalars(
+        select(DamageTicket)
+        .options(
+            selectinload(DamageTicket.jurisdiction),
+            selectinload(DamageTicket.road_segment),
+            selectinload(DamageTicket.assignments).selectinload(TicketAssignment.assignee),
+        )
+        .where(*conditions)
+        .order_by(DamageTicket.created_at.desc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    ).all()
+    return list(items), total
+
+
+def update_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
+    ticket = get_ticket(actor, ticket_id)
+    role = role_value(actor.role)
+    validator = Validator(payload)
+    title = validator.string("title", min_len=3, max_len=200) if "title" in payload else None
+    description = validator.string("description", max_len=5000) if "description" in payload else None
+    damage_type = validator.enum("damage_type", DamageType) if "damage_type" in payload else None
+    priority = validator.enum("priority", TicketPriority) if "priority" in payload else None
+    verified_severity = validator.enum("verified_severity", SeverityLevel) if "verified_severity" in payload else None
+    road_segment_id = validator.uuid("road_segment_id") if "road_segment_id" in payload else None
+    jurisdiction_id = validator.uuid("jurisdiction_id") if ("jurisdiction_id" in payload and role == "admin") else None
+    recalculate = bool(validator.boolean("recalculate_priority", default=False))
+    has_coordinates = "latitude" in payload or "longitude" in payload
+    latitude = validator.latitude(required=False) if has_coordinates else None
+    longitude = validator.longitude(required=False) if has_coordinates else None
+    validator.validate()
+
+    if has_coordinates and (latitude is None or longitude is None):
+        raise ValidationError("latitude and longitude must be provided together.")
+
+    if jurisdiction_id and jurisdiction_id != ticket.jurisdiction_id:
+        new_jurisdiction = db.session.scalar(
+            select(Jurisdiction).where(Jurisdiction.id == jurisdiction_id, Jurisdiction.deleted_at.is_(None))
+        )
+        if new_jurisdiction is None:
+            raise ValidationError("The selected jurisdiction does not exist.")
+        ticket.jurisdiction_id = new_jurisdiction.id
+        if ticket.road_segment_id:
+            segment = db.session.get(RoadSegment, ticket.road_segment_id)
+            if segment is None or segment.jurisdiction_id != new_jurisdiction.id:
+                ticket.road_segment_id = None
+
+    if "road_segment_id" in payload:
+        if road_segment_id is None:
+            ticket.road_segment_id = None
+        else:
+            segment = db.session.scalar(
+                select(RoadSegment).where(RoadSegment.id == road_segment_id, RoadSegment.deleted_at.is_(None))
+            )
+            if segment is None:
+                raise ValidationError("The selected road segment does not exist.")
+            if segment.jurisdiction_id != ticket.jurisdiction_id:
+                raise ValidationError("The road segment does not belong to the ticket's jurisdiction.")
+            ticket.road_segment_id = segment.id
+
+    if title is not None:
+        ticket.title = title
+    if description is not None:
+        ticket.description = description
+    if damage_type is not None:
+        ticket.damage_type = DamageType(damage_type)
+    if "verified_severity" in payload:
+        ticket.verified_severity = SeverityLevel(verified_severity) if verified_severity else None
+    if has_coordinates:
+        ticket.location = make_point(latitude, longitude)
+
+    score_inputs_touched = any(key in payload for key in ("damage_type", "verified_severity")) or recalculate
+    if score_inputs_touched:
+        reports = [link.report for link in ticket.report_links if link.report is not None]
+        score = scoring_service.calculate_score(
+            damage_type=ticket.damage_type.value,
+            severity_claim=_severity_for_scoring(ticket, reports),
+            report_count=ticket.report_count or len(reports) or 1,
+            last_reported_at=ticket.last_reported_at,
+        )
+        ticket.priority_score = Decimal(str(score["score"]))
+        ticket.severity_score = Decimal(str(score["score"]))
+        if priority is None:
+            ticket.priority = score["priority"]
+
+    if priority is not None:
+        ticket.priority = TicketPriority(priority)
+
+    audit_service.log(
+        "ticket.update", entity_type="ticket", entity_id=str(ticket.id),
+        details={"changed_fields": sorted(payload.keys())},
+    )
+    db.session.commit()
+    return get_ticket(actor, ticket.id)
+
+
+def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
+    validator = Validator(payload)
+    status_raw = validator.enum("status", TicketStatus, required=True)
+    reason = validator.string("reason", max_len=255)
+    validator.validate()
+
+    ticket = get_ticket(actor, ticket_id)
+    new_status = TicketStatus(status_raw)
+    current = ticket.status
+    if new_status == current:
+        raise ValidationError(f"The ticket is already in status '{current.value}'.")
+    if new_status not in TICKET_STATUS_TRANSITIONS.get(current, ()):
+        raise ValidationError(f"A ticket cannot move from '{current.value}' to '{new_status.value}'.")
+
+    now = utcnow()
+    ticket.status = new_status
+    if new_status == TicketStatus.RESOLVED:
+        ticket.resolved_at = now
+
+    for link in ticket.report_links:
+        report = link.report
+        if report is None:
+            continue
+        if new_status in (TicketStatus.RESOLVED, TicketStatus.CLOSED):
+            report.status = ReportStatus.RESOLVED
+        elif new_status == TicketStatus.REJECTED:
+            report.status = ReportStatus.REJECTED
+
+    active = ticket.active_assignment()
+    if active is not None:
+        if new_status == TicketStatus.IN_PROGRESS and active.status == AssignmentStatus.ASSIGNED:
+            active.status = AssignmentStatus.ACCEPTED
+            active.accepted_at = active.accepted_at or now
+        elif new_status == TicketStatus.RESOLVED:
+            active.status = AssignmentStatus.COMPLETED
+            active.completed_at = now
+        elif new_status in (TicketStatus.TRIAGED, TicketStatus.REJECTED) and active.is_active:
+            active.status = AssignmentStatus.CANCELLED
+
+    db.session.add(
+        TicketStatusHistory(
+            ticket_id=ticket.id,
+            from_status=current,
+            to_status=new_status,
+            changed_by=actor.id,
+            reason=reason,
+        )
+    )
+    for link in ticket.report_links:
+        if link.report is None:
+            continue
+        notification_service.notify(
+            link.report.reporter_id,
+            title=f"Ticket {ticket.ticket_number} is now {new_status.value.replace('_', ' ')}",
+            body=reason
+            or f"Status changed from {current.value.replace('_', ' ')} to {new_status.value.replace('_', ' ')}.",
+            type=NotificationType.TICKET_UPDATE,
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+        )
+    audit_service.log(
+        "ticket.status_change", entity_type="ticket", entity_id=str(ticket.id),
+        details={"from": current.value, "to": new_status.value, "reason": reason},
+    )
+    db.session.commit()
+    return get_ticket(actor, ticket.id)
+
+
+def assign_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
+    validator = Validator(payload)
+    assignee_id = validator.uuid("assignee_id", required=True)
+    notes = validator.string("notes", max_len=1000)
+    validator.validate()
+
+    ticket = get_ticket(actor, ticket_id)
+    if ticket.status in TERMINAL_STATUSES:
+        raise ValidationError(f"A ticket in status '{ticket.status.value}' cannot be assigned.")
+    if ticket.active_assignment() is not None:
+        raise ConflictError("This ticket already has an active assignment. Cancel it before assigning someone else.")
+
+    assignee = db.session.get(User, assignee_id)
+    if assignee is None or assignee.is_deleted or not assignee.is_active or role_value(assignee.role) != "authority":
+        raise ValidationError("The assignee must be an active authority user.")
+    if assignee.jurisdiction_id != ticket.jurisdiction_id:
+        raise ValidationError("The assignee belongs to a different jurisdiction.")
+
+    assignment = TicketAssignment(
+        ticket_id=ticket.id,
+        assignee_id=assignee.id,
+        assigned_by=actor.id,
+        status=AssignmentStatus.ASSIGNED,
+        notes=notes,
+    )
+    db.session.add(assignment)
+    if ticket.status in (TicketStatus.OPEN, TicketStatus.TRIAGED):
+        previous = ticket.status
+        ticket.status = TicketStatus.ASSIGNED
+        db.session.add(
+            TicketStatusHistory(
+                ticket_id=ticket.id,
+                from_status=previous,
+                to_status=TicketStatus.ASSIGNED,
+                changed_by=actor.id,
+                reason="Ticket assigned",
+            )
+        )
+    notification_service.notify(
+        assignee.id,
+        title="A maintenance ticket was assigned to you",
+        body=f"Ticket {ticket.ticket_number}: {ticket.title}",
+        type=NotificationType.ASSIGNMENT,
+        entity_type="ticket",
+        entity_id=str(ticket.id),
+    )
+    audit_service.log(
+        "ticket.assign", entity_type="ticket", entity_id=str(ticket.id),
+        details={"assignee_id": str(assignee.id), "assignment_id": str(assignment.id)},
+    )
+    db.session.commit()
+    return get_ticket(actor, ticket.id)
+
+
+def update_assignment(actor, ticket_id, assignment_id, payload: dict) -> DamageTicket:
+    validator = Validator(payload)
+    status_raw = validator.enum("status", AssignmentStatus, required=True)
+    notes = validator.string("notes", max_len=1000) if "notes" in payload else None
+    validator.validate()
+
+    target = AssignmentStatus(status_raw)
+    if target not in (AssignmentStatus.ACCEPTED, AssignmentStatus.COMPLETED, AssignmentStatus.CANCELLED):
+        raise ValidationError("An assignment can only be set to accepted, completed or cancelled.")
+
+    ticket = get_ticket(actor, ticket_id)
+    assignment = next((item for item in ticket.assignments if str(item.id) == str(assignment_id)), None)
+    if assignment is None:
+        raise NotFoundError("Assignment not found.")
+
+    role = role_value(actor.role)
+    now = utcnow()
+    if target == AssignmentStatus.ACCEPTED:
+        if assignment.status != AssignmentStatus.ASSIGNED:
+            raise ValidationError("Only a newly assigned ticket can be accepted.")
+        if assignment.assignee_id != actor.id and role != "admin":
+            raise AuthorizationError("Only the assignee can accept this assignment.")
+        assignment.status = AssignmentStatus.ACCEPTED
+        assignment.accepted_at = now
+        if ticket.status == TicketStatus.ASSIGNED:
+            db.session.add(
+                TicketStatusHistory(
+                    ticket_id=ticket.id,
+                    from_status=TicketStatus.ASSIGNED,
+                    to_status=TicketStatus.IN_PROGRESS,
+                    changed_by=actor.id,
+                    reason="Assignment accepted",
+                )
+            )
+            ticket.status = TicketStatus.IN_PROGRESS
+    elif target == AssignmentStatus.COMPLETED:
+        if assignment.status not in (AssignmentStatus.ASSIGNED, AssignmentStatus.ACCEPTED):
+            raise ValidationError("Only an active assignment can be completed.")
+        if assignment.assignee_id != actor.id and role != "admin" and not (
+            role == "authority" and actor.jurisdiction_id == ticket.jurisdiction_id
+        ):
+            raise AuthorizationError("You cannot complete this assignment.")
+        assignment.status = AssignmentStatus.COMPLETED
+        assignment.completed_at = now
+    elif target == AssignmentStatus.CANCELLED:
+        if assignment.status not in (AssignmentStatus.ASSIGNED, AssignmentStatus.ACCEPTED):
+            raise ValidationError("Only an active assignment can be cancelled.")
+        if not (
+            assignment.assignee_id == actor.id
+            or role == "admin"
+            or (role == "authority" and actor.jurisdiction_id == ticket.jurisdiction_id)
+        ):
+            raise AuthorizationError("You cannot cancel this assignment.")
+        assignment.status = AssignmentStatus.CANCELLED
+        if ticket.status == TicketStatus.ASSIGNED:
+            db.session.add(
+                TicketStatusHistory(
+                    ticket_id=ticket.id,
+                    from_status=TicketStatus.ASSIGNED,
+                    to_status=TicketStatus.TRIAGED,
+                    changed_by=actor.id,
+                    reason="Assignment cancelled",
+                )
+            )
+            ticket.status = TicketStatus.TRIAGED
+        notification_service.notify(
+            assignment.assignee_id,
+            title=f"Assignment for ticket {ticket.ticket_number} was cancelled",
+            type=NotificationType.ASSIGNMENT,
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+        )
+
+    if notes is not None:
+        assignment.notes = notes
+
+    audit_service.log(
+        "ticket.assignment_update", entity_type="ticket", entity_id=str(ticket.id),
+        details={"assignment_id": str(assignment.id), "status": assignment.status.value},
+    )
+    db.session.commit()
+    return get_ticket(actor, ticket.id)
+
+
+def add_evidence(actor, ticket_id, file_storage, *, evidence_type: str | None = None, note: str | None = None) -> dict:
+    ticket = get_ticket(actor, ticket_id)
+    validator = Validator({"evidence_type": evidence_type, "note": note})
+    resolved_type = validator.enum("evidence_type", EvidenceType, default=EvidenceType.COMPLETION.value)
+    resolved_note = validator.string("note", max_len=1000)
+    validator.validate()
+
+    metadata = storage_service.upload_image(file_storage, folder=f"tickets/{ticket.id}/evidence")
+    active = ticket.active_assignment()
+    # RepairEvidence has no width/height columns; pick only the fields it stores.
+    evidence_metadata = {
+        key: metadata[key]
+        for key in ("storage_provider", "storage_path", "original_filename", "mime_type", "size_bytes", "checksum_sha256")
+    }
+    evidence = RepairEvidence(
+        ticket_id=ticket.id,
+        assignment_id=active.id if active else None,
+        uploaded_by=actor.id,
+        evidence_type=EvidenceType(resolved_type),
+        note=resolved_note,
+        **evidence_metadata,
+    )
+    db.session.add(evidence)
+    audit_service.log(
+        "ticket.evidence_added", entity_type="ticket", entity_id=str(ticket.id),
+        details={"evidence_type": resolved_type, "storage_provider": metadata["storage_provider"]},
+    )
+    db.session.commit()
+    data = evidence.to_dict()
+    data["url"] = storage_service.get_image_url(evidence.storage_provider, evidence.storage_path)
+    return data
