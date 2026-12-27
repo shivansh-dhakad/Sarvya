@@ -77,6 +77,10 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
         order_by="TicketStatusHistory.changed_at",
     )
     evidence = relationship("RepairEvidence", back_populates="ticket", cascade="all, delete-orphan")
+    feedback = relationship(
+        "CitizenTicketFeedback", back_populates="ticket", cascade="all, delete-orphan",
+        order_by="CitizenTicketFeedback.created_at",
+    )
 
     __table_args__ = (
         Index("ix_tickets_jurisdiction_status", "jurisdiction_id", "status"),
@@ -322,5 +326,51 @@ class RepairEvidence(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "note": self.note,
             "location": self.location.to_dict() if hasattr(self.location, "to_dict") else None,
             "captured_at": iso(self.captured_at),
+            "created_at": iso(self.created_at),
+        }
+
+
+class CitizenTicketFeedback(UUIDMixin, TimestampMixin, db.Model):
+    """Citizen repair confirmation or dispute linked to a maintenance ticket.
+
+    A citizen confirmation never closes a ticket on its own; an authority must
+    still review and close the ticket.
+    """
+
+    __tablename__ = "citizen_ticket_feedback"
+
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("damage_tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    report_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("reports.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    feedback_type: Mapped[str] = mapped_column(String(24), nullable=False)  # confirm_repair | dispute_repair
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    ticket = relationship("DamageTicket", back_populates="feedback")
+    report = relationship("Report")
+    user = relationship("User")
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            "feedback_type IN ('confirm_repair', 'dispute_repair')",
+            name="ck_citizen_ticket_feedback_type",
+        ),
+        Index("ix_citizen_ticket_feedback_ticket_created", "ticket_id", "created_at"),
+    )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id),
+            "ticket_id": uuid_str(self.ticket_id),
+            "report_id": uuid_str(self.report_id),
+            "user_id": uuid_str(self.user_id),
+            "user_name": self.user.full_name if self.user else None,
+            "feedback_type": self.feedback_type,
+            "comment": self.comment,
             "created_at": iso(self.created_at),
         }

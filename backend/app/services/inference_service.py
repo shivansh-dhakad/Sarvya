@@ -198,7 +198,13 @@ def get_report_predictions(user, report_id) -> dict:
         job = next((item for item in jobs if item.report_image_id == image.id), None)
         item = {
             "image_id": str(image.id),
-            "url": storage_service.get_image_url(image.storage_provider, image.storage_path),
+            "image_role": image.image_role or "context",
+            "redaction_status": image.redaction_status or "pending",
+            "url": (
+                storage_service.get_image_url(image.redacted_storage_provider, image.redacted_storage_path)
+                if image.redacted_storage_provider and image.redacted_storage_path
+                else storage_service.get_image_url(image.storage_provider, image.storage_path)
+            ),
             "is_primary": bool(image.is_primary),
             "job_status": job.status.value if job else None,
             "job_attempts": job.attempts if job else 0,
@@ -285,6 +291,7 @@ def request_manual_review(user, report_id, payload: dict | None = None) -> dict:
                     title=f"Manual review requested for report {report.reference_code}",
                     body=reason or "The citizen asked for a manual review of this report.",
                     type=NotificationType.REPORT_UPDATE,
+                    event_type="manual_review_requested",
                     entity_type="report",
                     entity_id=str(report.id),
                 )
@@ -293,6 +300,7 @@ def request_manual_review(user, report_id, payload: dict | None = None) -> dict:
             title=f"Manual review requested for {report.reference_code}",
             body="An authority will review your report.",
             type=NotificationType.REPORT_UPDATE,
+            event_type="manual_review_requested",
             entity_type="report",
             entity_id=str(report.id),
         )

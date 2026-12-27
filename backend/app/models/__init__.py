@@ -26,12 +26,13 @@ from app.models.jurisdiction import Jurisdiction, RoadSegment
 from app.models.notification import AuditLog, Notification
 from app.models.report import Report, ReportImage
 from app.models.scoring import Hotspot, ScoringConfiguration, ScoringFactor
-from app.models.ticket import DamageTicket, RepairEvidence, TicketAssignment, TicketReport, TicketStatusHistory
+from app.models.ticket import CitizenTicketFeedback, DamageTicket, RepairEvidence, TicketAssignment, TicketReport, TicketStatusHistory
 from app.models.user import User, UserProfile
 
 __all__ = [
     "AssignmentStatus",
     "AuditLog",
+    "CitizenTicketFeedback",
     "DamageTicket",
     "DamageType",
     "EvidenceType",

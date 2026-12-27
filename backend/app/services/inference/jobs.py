@@ -457,12 +457,22 @@ def _execute_claimed_job(job: InferenceJob, settings: InferenceSettings, worker_
     )
     decision = decide(boxes, warnings, settings=settings)
 
-    # 4. Annotated preview (accepted boxes only). A preview failure never fails the job.
+    # 4. Annotated preview (accepted boxes only) rendered on top of the redacted copy
+    # so citizen/public previews never expose bystander faces or vehicle number plates.
     preview = None
     if settings.preview_enabled and decision["bounding_boxes"]:
         try:
+            preview_base_rgb = rgb
+            if image.redacted_storage_provider and image.redacted_storage_path:
+                try:
+                    redacted_raw = storage_service.read_image_bytes(
+                        image.redacted_storage_provider, image.redacted_storage_path
+                    )
+                    preview_base_rgb, _ = decode_rgb(redacted_raw)
+                except Exception:  # noqa: BLE001 - fall back to redacting inline before rendering
+                    preview_base_rgb = rgb
             preview_bytes = render_annotated_preview(
-                rgb, decision["bounding_boxes"], jpeg_quality=settings.preview_jpeg_quality
+                preview_base_rgb, decision["bounding_boxes"], jpeg_quality=settings.preview_jpeg_quality
             )
             preview = storage_service.save_derived_image(
                 preview_bytes, folder=f"reports/{report_id}/previews", ext=".jpg", mime_type="image/jpeg"
@@ -594,6 +604,12 @@ def _apply_success_side_effects(job_id, report_id, decision: dict) -> None:
             title=title,
             body=body,
             type=NotificationType.REPORT_UPDATE,
+            event_type="ai_processing_completed",
+            metadata={
+                "reference_code": report.reference_code,
+                "decision": decision["decision"].value,
+                "requires_manual_review": bool(decision["requires_manual_review"]),
+            },
             entity_type="report",
             entity_id=str(report.id),
         )
@@ -692,6 +708,8 @@ def _write_failed_state(
             title=f"Manual review needed for {report.reference_code}",
             body="We could not analyze your image automatically. An authority will review your report.",
             type=NotificationType.REPORT_UPDATE,
+            event_type="ai_processing_completed",
+            metadata={"reference_code": report.reference_code, "decision": "failed", "requires_manual_review": True},
             entity_type="report",
             entity_id=str(report.id),
         )

@@ -1,8 +1,10 @@
 """Citizen report service: submission, evidence, tracking and review."""
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -58,14 +60,59 @@ def _base_query():
     )
 
 
-def serialize_report(report: Report) -> dict:
+def _parse_iso_datetime(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
+def _parse_image_roles(raw) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str):
+        try:
+            loaded = json.loads(raw)
+            items = loaded if isinstance(loaded, list) else [raw]
+        except ValueError:
+            items = [part.strip() for part in raw.split(",") if part.strip()]
+    else:
+        return []
+    return [role if role in ("context", "detail") else "context" for role in items]
+
+
+def _serialize_report_image(image: ReportImage, *, hide_private_paths: bool = False) -> dict:
+    item = image.to_dict(hide_private_paths=hide_private_paths)
+    redacted_url = (
+        storage_service.get_image_url(image.redacted_storage_provider, image.redacted_storage_path)
+        if image.redacted_storage_provider and image.redacted_storage_path
+        else None
+    )
+    original_url = storage_service.get_image_url(image.storage_provider, image.storage_path)
+    item["redacted_url"] = redacted_url or original_url
+    item["thumbnail_url"] = redacted_url or original_url
+    item["url"] = redacted_url if (hide_private_paths and redacted_url) else original_url
+    return item
+
+
+def serialize_report(report: Report, *, hide_private_paths: bool = False) -> dict:
     data = report.to_dict()
-    images = []
-    for image in sorted(report.images, key=lambda item: (not item.is_primary, item.created_at)):
-        item = image.to_dict()
-        item["url"] = storage_service.get_image_url(image.storage_provider, image.storage_path)
-        images.append(item)
+    images = [
+        _serialize_report_image(image, hide_private_paths=hide_private_paths)
+        for image in sorted(report.images, key=lambda item: (not item.is_primary, item.created_at))
+    ]
     data["images"] = images
+    data["thumbnail_url"] = images[0]["thumbnail_url"] if images else None
     data["prediction"] = _prediction_summary(report)
     return data
 
@@ -116,7 +163,7 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
     rolls back and returns the winner's report.
     """
     validator = Validator(payload)
-    description = validator.string("description", required=True, min_len=5, max_len=2000)
+    description = validator.string("description", required=False, default="", max_len=2000) or ""
     damage_type = validator.enum("damage_type", DamageType, default=DamageType.UNKNOWN.value)
     severity_claim = validator.enum("severity_claim", SeverityLevel)
     latitude = validator.latitude(required=True)
@@ -125,7 +172,15 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
     jurisdiction_id = validator.uuid("jurisdiction_id", required=True)
     road_segment_id = validator.uuid("road_segment_id")
     client_uuid = validator.string("client_uuid", max_len=64)
+    gps_accuracy_m = validator.number("gps_accuracy_m", required=False, min_value=0.0, max_value=100000.0)
+    location_source = validator.string("location_source", required=False, default="manual", choices=["gps", "manual"])
+    captured_at_raw = validator.string("captured_at", required=False, max_len=64)
     validator.validate()
+
+    captured_at = _parse_iso_datetime(captured_at_raw)
+    # Never silently treat a manually entered location as verified.
+    location_verified = location_source == "gps" and gps_accuracy_m is not None
+    image_roles = _parse_image_roles(payload.get("image_roles"))
 
     if client_uuid:
         existing = db.session.scalar(_base_query().where(Report.client_uuid == client_uuid))
@@ -161,15 +216,28 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
     if len(files) > MAX_IMAGES_PER_REPORT:
         raise ValidationError(f"A report can have at most {MAX_IMAGES_PER_REPORT} images.")
 
-    # Store the original evidence first, then commit everything in one DB transaction.
+    # Store the original evidence (private) AND a separate privacy-redacted copy.
     report_id = uuid.uuid4()
     stored_metadata: list[dict] = []
+    redacted_entries: list[tuple[dict | None, dict]] = []
     try:
         for file_storage in files:
-            stored_metadata.append(storage_service.upload_image(file_storage, folder=f"reports/{report_id}"))
+            meta = storage_service.upload_image(file_storage, folder=f"reports/{report_id}")
+            stored_metadata.append(meta)
+            try:
+                raw_bytes = storage_service.read_image_bytes(meta["storage_provider"], meta["storage_path"])
+                redacted_meta, redaction_summary = storage_service.save_redacted_image(
+                    raw_bytes, folder=f"reports/{report_id}"
+                )
+                redacted_entries.append((redacted_meta, redaction_summary))
+            except Exception:  # noqa: BLE001 - redaction failure must never drop valid evidence
+                redacted_entries.append((None, {"status": "failed", "faces_blurred": 0, "plates_blurred": 0}))
     except Exception:
         for metadata in stored_metadata:
             storage_service.delete_stored_file(metadata["storage_provider"], metadata["storage_path"])
+        for redacted_meta, _ in redacted_entries:
+            if redacted_meta:
+                storage_service.delete_stored_file(redacted_meta["storage_provider"], redacted_meta["storage_path"])
         raise
 
     report = Report(
@@ -183,6 +251,10 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
         severity_claim=SeverityLevel(severity_claim) if severity_claim else None,
         location=make_point(latitude, longitude),
         address_text=address_text,
+        gps_accuracy_m=gps_accuracy_m,
+        captured_at=captured_at,
+        location_source=location_source or "manual",
+        location_verified=location_verified,
         status=ReportStatus.SUBMITTED,
         client_uuid=client_uuid,
     )
@@ -190,9 +262,13 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
         db.session.add(report)
         db.session.flush()
         for index, metadata in enumerate(stored_metadata):
+            redacted_meta, redaction_summary = redacted_entries[index]
+            role = image_roles[index] if index < len(image_roles) else ("context" if index == 0 else "detail")
             image = ReportImage(
                 report_id=report.id,
                 is_primary=index == 0,
+                image_role=role,
+                captured_at=captured_at,
                 storage_provider=metadata["storage_provider"],
                 storage_path=metadata["storage_path"],
                 original_filename=metadata["original_filename"],
@@ -201,18 +277,39 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
                 checksum_sha256=metadata["checksum_sha256"],
                 width=metadata.get("width"),
                 height=metadata.get("height"),
+                redacted_storage_provider=redacted_meta["storage_provider"] if redacted_meta else None,
+                redacted_storage_path=redacted_meta["storage_path"] if redacted_meta else None,
+                redaction_status=redaction_summary.get("status", "pending"),
+                redaction_summary=redaction_summary,
             )
             db.session.add(image)
             db.session.flush()
             inference_jobs.create_job_for_image(image)
         if stored_metadata:
             report.processing_status = ReportProcessingStatus.QUEUED
+        notification_service.notify(
+            user.id,
+            title=f"Report {report.reference_code} received",
+            body=(
+                "Your report was submitted successfully. Photo analysis runs in the background — "
+                "you do not need to keep the app open."
+                if stored_metadata
+                else "Your report was submitted successfully and is awaiting authority review."
+            ),
+            type=NotificationType.REPORT_UPDATE,
+            event_type="report_received",
+            metadata={"reference_code": report.reference_code, "images": len(stored_metadata)},
+            entity_type="report",
+            entity_id=str(report.id),
+        )
         audit_service.log(
             "report.create", entity_type="report", entity_id=str(report.id), actor_id=user.id,
             details={
                 "reference_code": report.reference_code,
                 "jurisdiction_id": str(jurisdiction.id),
                 "images": len(stored_metadata),
+                "location_source": report.location_source,
+                "location_verified": report.location_verified,
             },
         )
         db.session.commit()
@@ -220,6 +317,9 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
         db.session.rollback()
         for metadata in stored_metadata:
             storage_service.delete_stored_file(metadata["storage_provider"], metadata["storage_path"])
+        for redacted_meta, _ in redacted_entries:
+            if redacted_meta:
+                storage_service.delete_stored_file(redacted_meta["storage_provider"], redacted_meta["storage_path"])
         if client_uuid:
             existing = db.session.scalar(_base_query().where(Report.client_uuid == client_uuid))
             if existing is not None:
@@ -231,11 +331,14 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
         db.session.rollback()
         for metadata in stored_metadata:
             storage_service.delete_stored_file(metadata["storage_provider"], metadata["storage_path"])
+        for redacted_meta, _ in redacted_entries:
+            if redacted_meta:
+                storage_service.delete_stored_file(redacted_meta["storage_provider"], redacted_meta["storage_path"])
         raise
     return get_report(user, report.id)
 
 
-def add_image(user, report_id, file_storage) -> Report:
+def add_image(user, report_id, file_storage, *, image_role: str | None = None, captured_at: str | None = None) -> Report:
     report = db.session.scalar(_base_query().where(Report.id == report_id))
     if report is None:
         raise NotFoundError("Report not found.")
@@ -247,9 +350,26 @@ def add_image(user, report_id, file_storage) -> Report:
         raise ConflictError(f"A report can have at most {MAX_IMAGES_PER_REPORT} images.")
 
     metadata = storage_service.upload_image(file_storage, folder=f"reports/{report.id}")
+    redacted_meta = None
+    redaction_summary = {"status": "failed", "faces_blurred": 0, "plates_blurred": 0}
+    try:
+        raw_bytes = storage_service.read_image_bytes(metadata["storage_provider"], metadata["storage_path"])
+        redacted_meta, redaction_summary = storage_service.save_redacted_image(
+            raw_bytes, folder=f"reports/{report.id}"
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+    resolved_role = image_role if image_role in ("context", "detail") else ("context" if len(report.images) == 0 else "detail")
     image = ReportImage(
         report_id=report.id,
         is_primary=len(report.images) == 0,
+        image_role=resolved_role,
+        captured_at=_parse_iso_datetime(captured_at),
+        redacted_storage_provider=redacted_meta["storage_provider"] if redacted_meta else None,
+        redacted_storage_path=redacted_meta["storage_path"] if redacted_meta else None,
+        redaction_status=redaction_summary.get("status", "pending"),
+        redaction_summary=redaction_summary,
         **metadata,
     )
     db.session.add(image)
@@ -295,10 +415,15 @@ def list_reports(user, *, status: str | None = None, damage_type: str | None = N
         raise AuthorizationError("This action is not allowed for your role.")
 
     if status:
-        try:
-            conditions.append(Report.status == ReportStatus(status))
-        except ValueError:
-            raise ValidationError("Invalid status filter.")
+        if status == "pending":
+            conditions.append(Report.status == ReportStatus.SUBMITTED)
+        elif status == "active":
+            conditions.append(Report.status == ReportStatus.LINKED_TO_TICKET)
+        else:
+            try:
+                conditions.append(Report.status == ReportStatus(status))
+            except ValueError:
+                raise ValidationError("Invalid status filter.")
     if damage_type:
         try:
             conditions.append(Report.damage_type == DamageType(damage_type))

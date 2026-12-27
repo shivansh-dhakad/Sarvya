@@ -7,10 +7,13 @@ backend. The returned metadata is stored in `report_images` / `repair_evidence`.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import logging
+import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode
 
 import requests
 from flask import current_app
@@ -167,11 +170,63 @@ def delete_stored_file(storage_provider: str, storage_path: str) -> None:
         logger.warning("Could not remove stored file %s", storage_path)
 
 
-def get_image_url(storage_provider: str, storage_path: str) -> str | None:
-    """Return a browser-accessible URL for a stored image (signed URL on Supabase, local path in dev)."""
+def save_redacted_image(raw_bytes: bytes, *, folder: str, mime_type: str = "image/jpeg") -> tuple[dict, dict]:
+    """Run privacy redaction on `raw_bytes` and store the redacted copy (never modifies original)."""
+    from app.services import privacy_service
+
+    config = current_app.config
+    redacted_bytes, summary = privacy_service.redact_image_bytes(
+        raw_bytes,
+        jpeg_quality=config.get("PRIVACY_REDACTION_JPEG_QUALITY", 86),
+        face_model_path=config.get("PRIVACY_FACE_MODEL_PATH") or None,
+        face_cascade_path=config.get("PRIVACY_FACE_CASCADE_PATH") or None,
+        plate_cascade_path=config.get("PRIVACY_PLATE_CASCADE_PATH") or None,
+        enabled=bool(config.get("PRIVACY_REDACTION_ENABLED", True)),
+    )
+    stored = save_derived_image(redacted_bytes, folder=f"{folder}/redacted", ext=".jpg", mime_type=mime_type)
+    return stored, summary
+
+
+def sign_local_path(storage_path: str, *, ttl_seconds: int | None = None) -> tuple[int, str]:
+    """Return `(exp, sig)` HMAC-SHA256 signature for a local stored file path.
+
+    Expiry is rounded up to a 5-minute bucket so repeated requests within the
+    same window produce identical URLs (better browser caching & stability).
+    """
+    config = current_app.config
+    ttl = int(ttl_seconds if ttl_seconds is not None else config.get("LOCAL_SIGNED_URL_TTL", 3600))
+    now = int(time.time())
+    bucket = 300
+    exp = ((now // bucket) + 1) * bucket + max(bucket, ttl)
+    secret = str(config["SECRET_KEY"]).encode("utf-8")
+    message = f"{storage_path}:{exp}".encode("utf-8")
+    sig = hmac.new(secret, message, hashlib.sha256).hexdigest()
+    return exp, sig
+
+
+def verify_local_signature(storage_path: str, exp_raw: str | None, sig: str | None) -> bool:
+    """Validate an expiring HMAC signature for a local file path."""
+    if not exp_raw or not sig:
+        return False
+    try:
+        exp = int(exp_raw)
+    except (TypeError, ValueError):
+        return False
+    if exp < int(time.time()):
+        return False
+    secret = str(current_app.config["SECRET_KEY"]).encode("utf-8")
+    message = f"{storage_path}:{exp}".encode("utf-8")
+    expected = hmac.new(secret, message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, sig)
+
+
+def get_image_url(storage_provider: str, storage_path: str, *, ttl_seconds: int | None = None) -> str | None:
+    """Return a short-lived signed URL for a stored image (HMAC on local disk, signed URL on Supabase)."""
     config = current_app.config
     if storage_provider == "local" or not _uses_supabase():
-        return f"{config['API_PREFIX']}/files/{storage_path}"
+        exp, sig = sign_local_path(storage_path, ttl_seconds=ttl_seconds)
+        query = urlencode({"exp": exp, "sig": sig})
+        return f"{config['API_PREFIX']}/files/{storage_path}?{query}"
 
     bucket = config["SUPABASE_STORAGE_BUCKET"]
     url = f"{config['SUPABASE_URL']}/storage/v1/object/sign/{bucket}/{storage_path}"

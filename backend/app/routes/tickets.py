@@ -4,7 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, g, request
 
 from app.middleware.auth import authenticate
-from app.middleware.rbac import require_roles_or_permission
+from app.middleware.rbac import require_roles, require_roles_or_permission
 from app.services import ticket_service
 from app.utils.http import json_body
 from app.utils.responses import created_response, paginated_response, success_response
@@ -95,3 +95,26 @@ def add_evidence(ticket_id):
         note=request.form.get("note"),
     )
     return created_response(evidence, message="Repair evidence added.")
+
+
+@bp.post("/<uuid:ticket_id>/reports")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def link_reports(ticket_id):
+    ticket = ticket_service.link_reports_to_ticket(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Reports merged into ticket.")
+
+
+@bp.get("/<uuid:ticket_id>/track")
+@authenticate
+@require_roles_or_permission("tickets.manage", "citizen", "authority")
+def track_ticket(ticket_id):
+    return success_response(ticket_service.get_ticket_tracking(g.current_user, ticket_id))
+
+
+@bp.post("/<uuid:ticket_id>/feedback")
+@authenticate
+@require_roles("citizen")
+def submit_feedback(ticket_id):
+    result = ticket_service.submit_citizen_feedback(g.current_user, ticket_id, json_body())
+    return created_response(result, message=result["message"])

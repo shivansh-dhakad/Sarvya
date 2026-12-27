@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.extensions import db
 from app.models import (
     AssignmentStatus,
+    CitizenTicketFeedback,
     DamageTicket,
     DamageType,
     EvidenceType,
@@ -61,6 +62,7 @@ def _ticket_loaders():
         selectinload(DamageTicket.assignments).selectinload(TicketAssignment.assigner),
         selectinload(DamageTicket.status_history).selectinload(TicketStatusHistory.changed_by_user),
         selectinload(DamageTicket.evidence),
+        selectinload(DamageTicket.feedback).selectinload(CitizenTicketFeedback.user),
     )
 
 
@@ -82,6 +84,7 @@ def _serialize_ticket(ticket: DamageTicket) -> dict:
             image["url"] = storage_service.get_image_url(image["storage_provider"], image["storage_path"])
     for evidence in data.get("evidence", []):
         evidence["url"] = storage_service.get_image_url(evidence["storage_provider"], evidence["storage_path"])
+    data["feedback"] = [item.to_dict() for item in (ticket.feedback or [])]
     return data
 
 
@@ -257,9 +260,19 @@ def create_ticket(actor, payload: dict) -> DamageTicket:
         report.status = ReportStatus.LINKED_TO_TICKET
         notification_service.notify(
             report.reporter_id,
-            title="Your report was linked to a maintenance ticket",
-            body=f"Report {report.reference_code} is now tracked under ticket {ticket.ticket_number}.",
+            title=(
+                f"Report {report.reference_code} merged into ticket {ticket.ticket_number}"
+                if index > 0
+                else "Your report was linked to a maintenance ticket"
+            ),
+            body=(
+                f"Your report {report.reference_code} was merged with other observations under ticket {ticket.ticket_number}."
+                if index > 0
+                else f"Report {report.reference_code} is now tracked under ticket {ticket.ticket_number}."
+            ),
             type=NotificationType.REPORT_UPDATE,
+            event_type="report_merged" if index > 0 else "ticket_created",
+            metadata={"ticket_number": ticket.ticket_number, "reference_code": report.reference_code, "merged": index > 0},
             entity_type="ticket",
             entity_id=str(ticket.id),
         )
@@ -469,12 +482,24 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
     for link in ticket.report_links:
         if link.report is None:
             continue
+        if new_status == TicketStatus.IN_PROGRESS and current == TicketStatus.RESOLVED:
+            event_type = "ticket_reopened"
+        elif new_status == TicketStatus.IN_PROGRESS:
+            event_type = "repair_started"
+        elif new_status == TicketStatus.RESOLVED:
+            event_type = "repair_completed"
+        elif new_status == TicketStatus.CLOSED:
+            event_type = "ticket_closed"
+        else:
+            event_type = "ticket_update"
         notification_service.notify(
             link.report.reporter_id,
             title=f"Ticket {ticket.ticket_number} is now {new_status.value.replace('_', ' ')}",
             body=reason
             or f"Status changed from {current.value.replace('_', ' ')} to {new_status.value.replace('_', ' ')}.",
             type=NotificationType.TICKET_UPDATE,
+            event_type=event_type,
+            metadata={"ticket_number": ticket.ticket_number, "from_status": current.value, "to_status": new_status.value},
             entity_type="ticket",
             entity_id=str(ticket.id),
         )
@@ -529,9 +554,23 @@ def assign_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
         title="A maintenance ticket was assigned to you",
         body=f"Ticket {ticket.ticket_number}: {ticket.title}",
         type=NotificationType.ASSIGNMENT,
+        event_type="repair_assigned",
         entity_type="ticket",
         entity_id=str(ticket.id),
     )
+    for link in ticket.report_links:
+        if link.report is None:
+            continue
+        notification_service.notify(
+            link.report.reporter_id,
+            title=f"Repair assigned for ticket {ticket.ticket_number}",
+            body="A maintenance crew has been assigned to inspect and repair the reported road damage.",
+            type=NotificationType.TICKET_UPDATE,
+            event_type="repair_assigned",
+            metadata={"ticket_number": ticket.ticket_number},
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+        )
     audit_service.log(
         "ticket.assign", entity_type="ticket", entity_id=str(ticket.id),
         details={"assignee_id": str(assignee.id), "assignment_id": str(assignment.id)},
@@ -655,3 +694,331 @@ def add_evidence(actor, ticket_id, file_storage, *, evidence_type: str | None = 
     data = evidence.to_dict()
     data["url"] = storage_service.get_image_url(evidence.storage_provider, evidence.storage_path)
     return data
+
+
+def link_reports_to_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
+    """Merge additional citizen reports into an existing maintenance ticket."""
+    validator = Validator(payload)
+    report_ids = validator.list_of("report_ids", item_type=str, required=True, max_items=50)
+    note = validator.string("note", max_len=255)
+    validator.validate()
+
+    ticket = get_ticket(actor, ticket_id)
+    if ticket.status in (TicketStatus.CLOSED, TicketStatus.REJECTED):
+        raise ConflictError("Reports cannot be merged into a closed or rejected ticket.")
+    reports = _validate_report_ids(report_ids or [], ticket.jurisdiction_id)
+    if not reports:
+        raise ValidationError("Select at least one report to link.")
+
+    now = utcnow()
+    for report in reports:
+        db.session.add(
+            TicketReport(
+                ticket_id=ticket.id,
+                report_id=report.id,
+                linked_by=actor.id,
+                is_primary=False,
+                note=note,
+            )
+        )
+        report.status = ReportStatus.LINKED_TO_TICKET
+        ticket.report_count = (ticket.report_count or 0) + 1
+        if report.submitted_at is not None:
+            if ticket.first_reported_at is None or report.submitted_at < ticket.first_reported_at:
+                ticket.first_reported_at = report.submitted_at
+            if ticket.last_reported_at is None or report.submitted_at > ticket.last_reported_at:
+                ticket.last_reported_at = report.submitted_at
+        notification_service.notify(
+            report.reporter_id,
+            title=f"Report {report.reference_code} merged into ticket {ticket.ticket_number}",
+            body=note or f"Your report was merged into an existing maintenance ticket ({ticket.ticket_number}) tracking the same damage.",
+            type=NotificationType.REPORT_UPDATE,
+            event_type="report_merged",
+            metadata={"ticket_number": ticket.ticket_number, "reference_code": report.reference_code, "merged": True},
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+        )
+
+    db.session.add(
+        TicketStatusHistory(
+            ticket_id=ticket.id,
+            from_status=ticket.status,
+            to_status=ticket.status,
+            changed_by=actor.id,
+            reason=note or f"{len(reports)} report(s) merged into this ticket",
+            details={"merged_report_codes": [report.reference_code for report in reports]},
+        )
+    )
+    audit_service.log(
+        "ticket.reports_merged",
+        entity_type="ticket",
+        entity_id=str(ticket.id),
+        details={"merged_count": len(reports), "report_ids": [str(report.id) for report in reports]},
+    )
+    db.session.commit()
+    return get_ticket(actor, ticket.id)
+
+
+def _build_citizen_timeline(ticket: DamageTicket, citizen_reports: list[Report]) -> list[dict]:
+    """Build the 7-stage citizen-facing ticket timeline."""
+    history = list(ticket.status_history or [])
+    status_times: dict[str, str | None] = {}
+    for entry in history:
+        key = entry.to_status.value if entry.to_status else None
+        if key and key not in status_times:
+            status_times[key] = entry.changed_at.isoformat() if entry.changed_at else None
+
+    first_report = min(citizen_reports, key=lambda r: r.submitted_at) if citizen_reports else None
+    submitted_at = first_report.submitted_at.isoformat() if (first_report and first_report.submitted_at) else (
+        ticket.first_reported_at.isoformat() if ticket.first_reported_at else None
+    )
+
+    ai_completed = any(
+        r.processing_status and r.processing_status.value in ("completed", "failed")
+        for r in citizen_reports
+    )
+    ai_in_progress = any(
+        r.processing_status and r.processing_status.value in ("queued", "processing")
+        for r in citizen_reports
+    )
+    ai_state = "completed" if ai_completed else ("current" if ai_in_progress else "completed")
+
+    rank = {
+        TicketStatus.OPEN: 2,
+        TicketStatus.TRIAGED: 2,
+        TicketStatus.ASSIGNED: 3,
+        TicketStatus.IN_PROGRESS: 4,
+        TicketStatus.RESOLVED: 5,
+        TicketStatus.CLOSED: 6,
+        TicketStatus.REJECTED: -1,
+    }.get(ticket.status, 2)
+
+    has_assignment = bool(ticket.assignments)
+    if rank < 0:
+        rank = 2
+
+    def _step_state(step_idx: int) -> str:
+        if step_idx < rank:
+            return "completed"
+        if step_idx == rank:
+            return "current"
+        return "pending"
+
+    return [
+        {"key": "submitted", "state": "completed", "timestamp": submitted_at},
+        {"key": "ai_processing", "state": ai_state, "timestamp": first_report.updated_at.isoformat() if (first_report and ai_completed and first_report.updated_at) else None},
+        {"key": "verified", "state": _step_state(2), "timestamp": status_times.get("triaged") or status_times.get("open") or (ticket.created_at.isoformat() if ticket.created_at else None)},
+        {"key": "assigned", "state": "completed" if (has_assignment and rank >= 3) else _step_state(3), "timestamp": status_times.get("assigned")},
+        {"key": "repair_in_progress", "state": _step_state(4), "timestamp": status_times.get("in_progress")},
+        {"key": "repair_submitted", "state": _step_state(5), "timestamp": status_times.get("resolved") or (ticket.resolved_at.isoformat() if ticket.resolved_at else None)},
+        {"key": "closed", "state": "completed" if ticket.status == TicketStatus.CLOSED else "pending", "timestamp": status_times.get("closed")},
+    ]
+
+
+def get_ticket_tracking(actor, ticket_id) -> dict:
+    """Return a sanitized ticket tracking view for linked citizens, or authorized staff."""
+    ticket = db.session.scalar(
+        select(DamageTicket).options(*_ticket_loaders()).where(
+            DamageTicket.id == coerce_uuid(ticket_id, "ticket_id"), DamageTicket.deleted_at.is_(None)
+        )
+    )
+    if ticket is None:
+        raise NotFoundError("Ticket not found.")
+
+    role = role_value(actor.role)
+    linked_user_reports: list[Report] = []
+    if role == "citizen":
+        linked_user_reports = [
+            link.report for link in ticket.report_links
+            if link.report is not None and link.report.reporter_id == actor.id and link.report.deleted_at is None
+        ]
+        if not linked_user_reports:
+            raise AuthorizationError("You can only track tickets linked to your own reports.")
+    else:
+        _assert_ticket_access(actor, ticket)
+        linked_user_reports = [
+            link.report for link in ticket.report_links if link.report is not None and link.report.deleted_at is None
+        ]
+
+    active = ticket.active_assignment()
+    my_report_links = [
+        {
+            "id": str(link.report.id),
+            "reference_code": link.report.reference_code,
+            "status": link.report.status.value if link.report.status else None,
+            "processing_status": link.report.processing_status.value if link.report.processing_status else None,
+            "is_primary": bool(link.is_primary),
+            "is_merged": bool(not link.is_primary and (ticket.report_count or 0) > 1),
+            "submitted_at": link.report.submitted_at.isoformat() if link.report.submitted_at else None,
+        }
+        for link in ticket.report_links
+        if link.report is not None and link.report in linked_user_reports
+    ]
+    evidence_items = []
+    for item in ticket.evidence or []:
+        if item.is_deleted:
+            continue
+        evidence_items.append(
+            {
+                "id": str(item.id),
+                "evidence_type": item.evidence_type.value if item.evidence_type else None,
+                "note": item.note,
+                "captured_at": item.captured_at.isoformat() if item.captured_at else None,
+                "created_at": item.created_at.isoformat() if item.created_at else None,
+                "url": storage_service.get_image_url(item.storage_provider, item.storage_path),
+            }
+        )
+    updates = [
+        {
+            "id": str(entry.id),
+            "from_status": entry.from_status.value if entry.from_status else None,
+            "to_status": entry.to_status.value if entry.to_status else None,
+            "reason": entry.reason,
+            "changed_at": entry.changed_at.isoformat() if entry.changed_at else None,
+            "actor_role": role_value(entry.changed_by_user.role) if entry.changed_by_user else "system",
+        }
+        for entry in (ticket.status_history or [])
+    ]
+    feedback_items = [
+        item.to_dict() for item in (ticket.feedback or [])
+        if role != "citizen" or item.user_id == actor.id
+    ]
+    return {
+        "id": str(ticket.id),
+        "ticket_number": ticket.ticket_number,
+        "title": ticket.title,
+        "description": ticket.description,
+        "status": ticket.status.value if ticket.status else None,
+        "priority": ticket.priority.value if ticket.priority else None,
+        "damage_type": ticket.damage_type.value if ticket.damage_type else None,
+        "jurisdiction": ticket.jurisdiction.to_summary() if ticket.jurisdiction else None,
+        "location": ticket.location.to_dict() if hasattr(ticket.location, "to_dict") else None,
+        "report_count": ticket.report_count or len(ticket.report_links),
+        "is_merged_ticket": (ticket.report_count or len(ticket.report_links)) > 1,
+        "assigned_team": "Assigned field crew" if active else None,
+        "sla_due_at": ticket.sla_due_at.isoformat() if ticket.sla_due_at else None,
+        "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
+        "created_at": ticket.created_at.isoformat() if ticket.created_at else None,
+        "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else None,
+        "timeline": _build_citizen_timeline(ticket, linked_user_reports),
+        "authority_updates": updates,
+        "repair_evidence": evidence_items,
+        "my_reports": my_report_links,
+        "feedback": feedback_items,
+        "can_submit_feedback": role == "citizen" and ticket.status == TicketStatus.RESOLVED,
+    }
+
+
+def submit_citizen_feedback(user, ticket_id, payload: dict) -> dict:
+    """Allow a linked citizen to confirm or dispute a submitted repair.
+
+    IMPORTANT: A citizen confirmation alone NEVER closes a ticket. An authority
+    must review the feedback and transition the ticket to closed or reopened.
+    """
+    validator = Validator(payload)
+    feedback_type = validator.string(
+        "feedback_type", required=True, choices=["confirm_repair", "dispute_repair"]
+    )
+    comment = validator.string("comment", required=(feedback_type == "dispute_repair"), min_len=3, max_len=1000)
+    validator.validate()
+
+    ticket = db.session.scalar(
+        select(DamageTicket).options(*_ticket_loaders()).where(
+            DamageTicket.id == coerce_uuid(ticket_id, "ticket_id"), DamageTicket.deleted_at.is_(None)
+        )
+    )
+    if ticket is None:
+        raise NotFoundError("Ticket not found.")
+
+    linked_report = next(
+        (link.report for link in ticket.report_links if link.report is not None and link.report.reporter_id == user.id),
+        None,
+    )
+    if linked_report is None:
+        raise AuthorizationError("You can only provide feedback on tickets linked to your own reports.")
+    if ticket.status != TicketStatus.RESOLVED:
+        raise ConflictError("Repair feedback can only be submitted once a repair has been submitted for review.")
+
+    feedback = CitizenTicketFeedback(
+        ticket_id=ticket.id,
+        report_id=linked_report.id,
+        user_id=user.id,
+        feedback_type=feedback_type,
+        comment=comment,
+    )
+    db.session.add(feedback)
+    db.session.flush()
+
+    action_label = "confirmed" if feedback_type == "confirm_repair" else "disputed"
+    db.session.add(
+        TicketStatusHistory(
+            ticket_id=ticket.id,
+            from_status=ticket.status,
+            to_status=ticket.status,
+            changed_by=user.id,
+            reason=(
+                f"Citizen confirmed the repair (awaiting authority closure)."
+                if feedback_type == "confirm_repair"
+                else f"Citizen disputed the repair: {comment or 'Needs re-inspection.'}"
+            )[:255],
+            details={"feedback_id": str(feedback.id), "feedback_type": feedback_type},
+        )
+    )
+
+    officers = db.session.scalars(
+        select(User).where(
+            User.jurisdiction_id == ticket.jurisdiction_id,
+            User.role == UserRole.AUTHORITY,
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+    ).all()
+    for officer in officers:
+        notification_service.notify(
+            officer.id,
+            title=f"Citizen {action_label} repair on {ticket.ticket_number}",
+            body=comment or (
+                "The citizen confirmed the repair looks complete. Authority review is still required to close the ticket."
+                if feedback_type == "confirm_repair"
+                else "The citizen disputed the submitted repair. Please inspect and reopen if needed."
+            ),
+            type=NotificationType.TICKET_UPDATE,
+            event_type="citizen_feedback",
+            metadata={"ticket_number": ticket.ticket_number, "feedback_type": feedback_type},
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+        )
+
+    notification_service.notify(
+        user.id,
+        title=f"Feedback recorded for {ticket.ticket_number}",
+        body=(
+            "Thank you for confirming the repair. An authority must still verify and formally close the ticket."
+            if feedback_type == "confirm_repair"
+            else "Your dispute has been sent to the local authority for review and possible reopening."
+        ),
+        type=NotificationType.TICKET_UPDATE,
+        event_type="citizen_feedback",
+        metadata={"ticket_number": ticket.ticket_number, "feedback_type": feedback_type},
+        entity_type="ticket",
+        entity_id=str(ticket.id),
+    )
+
+    audit_service.log(
+        f"ticket.citizen_{feedback_type}",
+        entity_type="ticket",
+        entity_id=str(ticket.id),
+        actor_id=user.id,
+        details={"feedback_id": str(feedback.id), "feedback_type": feedback_type},
+    )
+    db.session.commit()
+    return {
+        "feedback": feedback.to_dict(),
+        "ticket_status": ticket.status.value,
+        "closed": False,
+        "message": (
+            "Repair confirmation recorded. An authority will review and close the ticket."
+            if feedback_type == "confirm_repair"
+            else "Repair dispute submitted to the authority for review."
+        ),
+    }

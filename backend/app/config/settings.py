@@ -71,7 +71,15 @@ class BaseConfig:
     SUPABASE_JWT_AUDIENCE = os.getenv("SUPABASE_JWT_AUDIENCE", "authenticated")
     SUPABASE_STORAGE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "report-images")
     SUPABASE_STORAGE_SIGNED_URL_TTL = _env_int("SUPABASE_STORAGE_SIGNED_URL_TTL", 3600)
+    LOCAL_SIGNED_URL_TTL = _env_int("LOCAL_SIGNED_URL_TTL", 3600)
     SUPABASE_CREDENTIALS_CHECKED = True
+
+    # Phase 3: Privacy redaction (faces, number plates, EXIF stripping) -------------
+    PRIVACY_REDACTION_ENABLED = _env_bool("PRIVACY_REDACTION_ENABLED", True)
+    PRIVACY_REDACTION_JPEG_QUALITY = _env_int("PRIVACY_REDACTION_JPEG_QUALITY", 86)
+    PRIVACY_FACE_MODEL_PATH = os.getenv("PRIVACY_FACE_MODEL_PATH", "").strip()
+    PRIVACY_FACE_CASCADE_PATH = os.getenv("PRIVACY_FACE_CASCADE_PATH", "").strip()
+    PRIVACY_PLATE_CASCADE_PATH = os.getenv("PRIVACY_PLATE_CASCADE_PATH", "").strip()
 
     # Authentication -------------------------------------------------------------
     AUTH_PROVIDER = os.getenv("AUTH_PROVIDER", "auto").strip().lower()

@@ -39,6 +39,13 @@ def citizen_dashboard(user) -> dict:
         ).all()
     )
     total_reports = sum(int(value) for value in report_counts.values())
+    under_review_reports = _count(
+        select(func.count(Report.id)).where(
+            Report.reporter_id == user.id,
+            Report.deleted_at.is_(None),
+            Report.status.in_(("submitted", "under_review")),
+        )
+    )
     linked_tickets = _count(
         select(func.count(func.distinct(DamageTicket.id)))
         .select_from(DamageTicket)
@@ -46,22 +53,75 @@ def citizen_dashboard(user) -> dict:
         .join(Report, Report.id == TicketReport.report_id)
         .where(Report.reporter_id == user.id, DamageTicket.deleted_at.is_(None))
     )
+    active_tickets = _count(
+        select(func.count(func.distinct(DamageTicket.id)))
+        .select_from(DamageTicket)
+        .join(TicketReport, TicketReport.ticket_id == DamageTicket.id)
+        .join(Report, Report.id == TicketReport.report_id)
+        .where(
+            Report.reporter_id == user.id,
+            DamageTicket.deleted_at.is_(None),
+            DamageTicket.status.in_(
+                (TicketStatus.OPEN, TicketStatus.TRIAGED, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS)
+            ),
+        )
+    )
     recent = db.session.scalars(
         select(Report)
-        .options(selectinload(Report.images), selectinload(Report.jurisdiction),
-                 selectinload(Report.road_segment), selectinload(Report.reporter))
+        .options(
+            selectinload(Report.images),
+            selectinload(Report.predictions),
+            selectinload(Report.jurisdiction),
+            selectinload(Report.road_segment),
+            selectinload(Report.reporter),
+            selectinload(Report.ticket_link).selectinload(TicketReport.ticket),
+        )
         .where(Report.reporter_id == user.id, Report.deleted_at.is_(None))
         .order_by(Report.submitted_at.desc())
         .limit(5)
     ).all()
+    map_rows = db.session.scalars(
+        select(Report)
+        .options(selectinload(Report.ticket_link).selectinload(TicketReport.ticket))
+        .where(Report.reporter_id == user.id, Report.deleted_at.is_(None), Report.location.is_not(None))
+        .order_by(Report.submitted_at.desc())
+        .limit(50)
+    ).all()
+    map_reports = []
+    for report in map_rows:
+        loc = report.location.to_dict() if hasattr(report.location, "to_dict") else None
+        if loc:
+            map_reports.append(
+                {
+                    "id": str(report.id),
+                    "reference_code": report.reference_code,
+                    "status": report.status.value if report.status else None,
+                    "damage_type": report.damage_type.value if report.damage_type else None,
+                    "location": loc,
+                    "location_verified": bool(report.location_verified),
+                    "ticket_id": str(report.ticket_link.ticket.id) if (report.ticket_link and report.ticket_link.ticket) else None,
+                    "ticket_number": report.ticket_link.ticket.ticket_number if (report.ticket_link and report.ticket_link.ticket) else None,
+                }
+            )
+    resolved_count = int(
+        sum(
+            count
+            for status, count in report_counts.items()
+            if getattr(status, "value", status) == "resolved"
+        )
+    )
     return {
         "summary": {
             "total_reports": total_reports,
+            "under_review_reports": under_review_reports,
+            "active_tickets": active_tickets,
+            "resolved_reports": resolved_count,
             "by_status": {status.value: int(count) for status, count in report_counts.items()},
             "linked_tickets": linked_tickets,
             "unread_notifications": notification_service.unread_count(user.id),
         },
-        "recent_reports": [serialize_report(report) for report in recent],
+        "recent_reports": [serialize_report(report, hide_private_paths=True) for report in recent],
+        "map_reports": map_reports,
     }
 
 

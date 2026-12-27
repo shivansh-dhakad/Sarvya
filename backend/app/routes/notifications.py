@@ -26,6 +26,12 @@ def list_notifications():
     )
 
 
+@bp.get("/unread-count")
+@authenticate
+def unread_count():
+    return success_response({"unread_count": notification_service.unread_count(g.current_user.id)})
+
+
 @bp.patch("/<uuid:notification_id>/read")
 @authenticate
 def mark_read(notification_id):

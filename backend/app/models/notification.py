@@ -23,6 +23,9 @@ class Notification(UUIDMixin, TimestampMixin, db.Model):
     type: Mapped[NotificationType] = mapped_column(
         enum_column(NotificationType), nullable=False, default=NotificationType.SYSTEM, server_default="system"
     )
+    event_type: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    channels: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
     entity_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -39,6 +42,9 @@ class Notification(UUIDMixin, TimestampMixin, db.Model):
             "id": str(self.id),
             "user_id": uuid_str(self.user_id),
             "type": self.type.value if self.type else None,
+            "event_type": self.event_type,
+            "channels": self.channels or ["in_app"],
+            "metadata": self.metadata_json or {},
             "title": self.title,
             "body": self.body,
             "entity_type": self.entity_type,

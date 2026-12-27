@@ -312,7 +312,10 @@ def test_no_damage_case_allows_manual_review_without_claiming_road_is_clean(
     assert "damage-free" not in (data["decision_message"] or "").lower()
 
     notification = db.session.scalar(
-        select(Notification).where(Notification.user_id == world["citizen"].id)
+        select(Notification).where(
+            Notification.user_id == world["citizen"].id,
+            Notification.event_type == "ai_processing_completed",
+        )
     )
     assert "No damage detected in this image." in notification.body
     assert "does not confirm that the road is damage-free" in notification.body
@@ -392,7 +395,10 @@ def test_poor_quality_image_goes_to_manual_review_with_reasons(client, world, st
     assert detail["status"] == "submitted"
 
     notification = db.session.scalar(
-        select(Notification).where(Notification.user_id == world["citizen"].id)
+        select(Notification).where(
+            Notification.user_id == world["citizen"].id,
+            Notification.event_type == "ai_processing_completed",
+        )
     )
     assert "Manual review needed" in notification.title
 
@@ -677,7 +683,7 @@ def test_retryable_failure_requeues_then_succeeds_without_duplicates(client, wor
     assert job.next_attempt_at is not None
     assert "inference_failed" in (job.last_error or "")
     assert _count(InferencePrediction) == 0
-    assert _count(Notification) == 0
+    assert _count(Notification, Notification.event_type == "ai_processing_completed") == 0
     detail = client.get(f"/api/v1/reports/{report['id']}", headers=citizen).get_json()["data"]
     assert detail["processing_status"] == "queued"
 
@@ -701,7 +707,12 @@ def test_retryable_failure_requeues_then_succeeds_without_duplicates(client, wor
     assert job.status == InferenceJobStatus.SUCCEEDED and job.attempts == 2
     assert _count(InferencePrediction, InferencePrediction.report_id == uuid.UUID(report["id"])) == 1
     assert _count(AuditLog, AuditLog.action == "inference.completed") == 1
-    notifications = db.session.scalars(select(Notification).where(Notification.user_id == world["citizen"].id)).all()
+    notifications = db.session.scalars(
+        select(Notification).where(
+            Notification.user_id == world["citizen"].id,
+            Notification.event_type == "ai_processing_completed",
+        )
+    ).all()
     assert len(notifications) == 1
 
 
@@ -734,7 +745,12 @@ def test_exhausted_attempts_mark_job_failed_and_request_manual_review(client, wo
     assert data["processing_status"] == "failed"
     assert data["decision"] == "failed"
     assert data["requires_manual_review"] is True
-    notifications = db.session.scalars(select(Notification).where(Notification.user_id == world["citizen"].id)).all()
+    notifications = db.session.scalars(
+        select(Notification).where(
+            Notification.user_id == world["citizen"].id,
+            Notification.event_type == "ai_processing_completed",
+        )
+    ).all()
     assert len(notifications) == 1
 
 
@@ -777,7 +793,7 @@ def test_duplicate_job_execution_is_ignored(client, world, stub_engine, memory_q
     db.session.expire_all()
     assert _count(InferencePrediction, InferencePrediction.report_id == uuid.UUID(report["id"])) == 1
     assert _count(AuditLog, AuditLog.action == "inference.completed") == 1
-    assert _count(Notification) == 1
+    assert _count(Notification, Notification.event_type == "ai_processing_completed") == 1
     assert stub_engine.calls == 1  # the duplicate never reached the model
 
 
@@ -811,7 +827,7 @@ def test_database_commit_failure_rolls_back_and_retries_without_duplicates(
     assert "database_error" in (job.last_error or "")
     # The failed transaction left nothing behind.
     assert _count(InferencePrediction) == 0
-    assert _count(Notification) == 0
+    assert _count(Notification, Notification.event_type == "ai_processing_completed") == 0
     assert _count(AuditLog, AuditLog.action == "inference.completed") == 0
 
     job.next_attempt_at = None
@@ -822,7 +838,7 @@ def test_database_commit_failure_rolls_back_and_retries_without_duplicates(
     assert job.status == InferenceJobStatus.SUCCEEDED and job.attempts == 2
     assert _count(InferencePrediction, InferencePrediction.report_id == uuid.UUID(report["id"])) == 1
     assert _count(AuditLog, AuditLog.action == "inference.completed") == 1
-    assert _count(Notification) == 1
+    assert _count(Notification, Notification.event_type == "ai_processing_completed") == 1
 
 
 def test_failed_enqueue_returns_job_to_pending_for_the_relay(client, world, stub_engine, memory_queue, monkeypatch):

@@ -93,7 +93,7 @@ def list_reports():
         per_page=per_page,
     )
     return paginated_response(
-        [report_service.serialize_report(report) for report in items],
+        [report_service.serialize_report(report, hide_private_paths=g.current_user.role.value == "citizen") for report in items],
         page=page, per_page=per_page, total=total,
     )
 
@@ -136,7 +136,13 @@ def report_manual_review(report_id):
 @require_roles("citizen")
 def add_report_image(report_id):
     file_storage = request.files.get("file")
-    report = report_service.add_image(g.current_user, report_id, file_storage)
+    report = report_service.add_image(
+        g.current_user,
+        report_id,
+        file_storage,
+        image_role=request.form.get("image_role"),
+        captured_at=request.form.get("captured_at"),
+    )
     inference_jobs.safe_dispatch_pending_jobs()
     return created_response(report_service.serialize_report(report), message="Image added to report.")
 

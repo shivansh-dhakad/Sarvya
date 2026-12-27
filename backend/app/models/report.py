@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 
 import sqlalchemy as sa
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions import db
@@ -41,6 +41,10 @@ class Report(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     severity_claim: Mapped[SeverityLevel | None] = mapped_column(enum_column(SeverityLevel), nullable=True)
     location: Mapped[object] = mapped_column(Geography("POINT"), nullable=False)
     address_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    gps_accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    location_source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")
+    location_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
     status: Mapped[ReportStatus] = mapped_column(
         enum_column(ReportStatus), nullable=False, default=ReportStatus.SUBMITTED, server_default="submitted"
     )
@@ -98,6 +102,10 @@ class Report(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "severity_claim": self.severity_claim.value if self.severity_claim else None,
             "location": self.location.to_dict() if hasattr(self.location, "to_dict") else None,
             "address_text": self.address_text,
+            "gps_accuracy_m": self.gps_accuracy_m,
+            "captured_at": iso(self.captured_at),
+            "location_source": self.location_source,
+            "location_verified": bool(self.location_verified),
             "status": self.status.value if self.status else None,
             "processing_status": self.processing_status.value if self.processing_status else None,
             "requires_manual_review": bool(self.requires_manual_review),
@@ -121,6 +129,8 @@ class Report(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
                     "ticket_number": link.ticket.ticket_number,
                     "status": link.ticket.status.value if link.ticket.status else None,
                     "priority": link.ticket.priority.value if link.ticket.priority else None,
+                    "is_merged": bool(not link.is_primary and (link.ticket.report_count or 0) > 1),
+                    "report_count": link.ticket.report_count or 1,
                 }
                 if link and link.ticket
                 else None
@@ -145,21 +155,35 @@ class ReportImage(UUIDMixin, TimestampMixin, db.Model):
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    image_role: Mapped[str] = mapped_column(String(16), nullable=False, default="context", server_default="context")
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    redacted_storage_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    redacted_storage_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    redaction_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", server_default="pending")
+    redaction_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     report = relationship("Report", back_populates="images")
     inference_job = relationship("InferenceJob", back_populates="image", uselist=False)
     prediction = relationship("InferencePrediction", back_populates="image", uselist=False)
 
-    def to_dict(self) -> dict:
-        return {
+    def to_dict(self, *, hide_private_paths: bool = False) -> dict:
+        data = {
             "id": str(self.id),
             "report_id": uuid_str(self.report_id),
             "storage_provider": self.storage_provider,
-            "storage_path": self.storage_path,
             "original_filename": self.original_filename,
             "mime_type": self.mime_type,
             "size_bytes": self.size_bytes,
+            "width": self.width,
+            "height": self.height,
             "checksum_sha256": self.checksum_sha256,
             "is_primary": self.is_primary,
+            "image_role": self.image_role or "context",
+            "captured_at": iso(self.captured_at),
+            "redaction_status": self.redaction_status or "pending",
+            "redaction_summary": self.redaction_summary,
             "created_at": iso(self.created_at),
         }
+        if not hide_private_paths:
+            data["storage_path"] = self.storage_path
+        return data
