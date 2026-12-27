@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../hooks/useToast";
+import { useTranslation } from "../i18n/I18nContext";
 import { getApiErrorMessage, resolveMediaUrl } from "../services/api";
 import { reportsService } from "../services/reports.service";
 import type { DamageType, Report, ReportPredictions } from "../types";
-import { DAMAGE_TYPE_LABELS } from "../utils/constants";
 import { Alert } from "./ui/Alert";
 import { Button } from "./ui/Button";
 import { Card, CardBody, CardHeader } from "./ui/Card";
@@ -21,6 +21,7 @@ const FINAL_STATUSES = new Set(["completed", "failed"]);
 
 export function PredictionPanel({ report, canRequestReview, onChanged }: PredictionPanelProps) {
   const { success, error: toastError } = useToast();
+  const { dict, format } = useTranslation();
   const [predictions, setPredictions] = useState<ReportPredictions | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
@@ -119,22 +120,22 @@ export function PredictionPanel({ report, canRequestReview, onChanged }: Predict
   return (
     <Card>
       <CardHeader
-        title="Automatic image check"
-        description="The model highlights visible damage. It does not set the damage severity."
+        title={dict.prediction.title}
+        description={dict.prediction.description}
       />
       <CardBody className="space-y-3">
         {loadError && <Alert tone="error">{loadError}</Alert>}
 
         {!hasImages && (
-          <p className="text-sm text-slate-500">Add a photo of the damage to run the automatic image check.</p>
+          <p className="text-sm text-slate-500">{dict.prediction.noImages}</p>
         )}
 
-        {hasImages && !predictions && !loadError && <InlineLoader label="Loading image check…" />}
+        {hasImages && !predictions && !loadError && <InlineLoader label={dict.common.loading} />}
 
         {hasImages && isActive && (
           <div className="flex items-center gap-2 text-sm text-slate-600">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-brand-500" />
-            Your photo is being analyzed. This page updates on its own.
+            <span className="h-2 w-2 rounded-full bg-brand-600" />
+            {dict.prediction.waiting}
           </div>
         )}
 
@@ -143,14 +144,12 @@ export function PredictionPanel({ report, canRequestReview, onChanged }: Predict
             <Alert tone="info">{message ?? "Damage detected in this image."}</Alert>
             {categories.length > 0 && (
               <p className="text-sm text-slate-700">
-                Detected:{" "}
-                {categories.map((code) => DAMAGE_TYPE_LABELS[code as DamageType] ?? code).join(", ")}
+                {categories.map((code) => dict.status.damage[code as DamageType] ?? code).join(", ")}
               </p>
             )}
             {boxes.length > 0 && (
               <p className="text-xs text-slate-500">
-                {boxes.length} area{boxes.length === 1 ? "" : "s"} highlighted in the preview. Model confidence is
-                not a severity rating.
+                {format(dict.prediction.detectedAreas, { count: boxes.length })}
               </p>
             )}
             {previewUrl && (
@@ -173,9 +172,7 @@ export function PredictionPanel({ report, canRequestReview, onChanged }: Predict
         {decision === "no_damage_detected" && (
           <>
             <Alert tone="info">{message ?? "No damage detected in this image."}</Alert>
-            <p className="text-sm text-slate-600">
-              This does not confirm that the road is damage-free. You can ask an authority to review the report.
-            </p>
+            <p className="text-sm text-slate-600">{dict.prediction.noDamageNote}</p>
           </>
         )}
 
@@ -189,7 +186,7 @@ export function PredictionPanel({ report, canRequestReview, onChanged }: Predict
 
         {warnings.length > 0 && (
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Image quality notes</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{dict.prediction.qualityNotes}</p>
             <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-slate-600">
               {warnings.map((warning, index) => (
                 <li key={`${warning.code}-${index}`}>{warning.message}</li>
@@ -207,15 +204,13 @@ export function PredictionPanel({ report, canRequestReview, onChanged }: Predict
         )}
 
         {decision === "manual_review" && severeWarnings.length > 0 && (
-          <p className="text-sm text-slate-600">
-            You can add a sharper photo to this report, or continue with a manual review.
-          </p>
+          <p className="text-sm text-slate-600">{dict.prediction.retakeHint}</p>
         )}
 
         {reviewRequested ? (
           <Alert tone="info">
-            Manual review requested
-            {manualReview.reason ? `: ${manualReview.reason}` : "."} An authority will review your report.
+            {dict.prediction.manualReviewActive}
+            {manualReview.reason ? ` (${manualReview.reason})` : ""}
           </Alert>
         ) : (
           canRequestReview &&
@@ -223,7 +218,7 @@ export function PredictionPanel({ report, canRequestReview, onChanged }: Predict
           decision !== null &&
           decision !== "damage_detected" && (
             <Button variant="secondary" loading={requesting} onClick={handleManualReview}>
-              Request manual review
+              {requesting ? dict.prediction.requesting : dict.prediction.requestManualReview}
             </Button>
           )
         )}

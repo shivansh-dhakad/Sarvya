@@ -7,6 +7,7 @@ import { Input, Select } from "../../components/ui/Input";
 import { PageHeader } from "../../components/ui/Misc";
 import { useAuth } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
+import { useTranslation, type AppLanguage } from "../../i18n/I18nContext";
 import { getApiErrorMessage } from "../../services/api";
 import { authService } from "../../services/auth.service";
 import { ADMIN_PERMISSIONS } from "../../utils/constants";
@@ -14,6 +15,7 @@ import { formatDateTime } from "../../utils/format";
 
 export function ProfilePage() {
   const { user, refreshUser } = useAuth();
+  const { setLanguage: setAppLanguage } = useTranslation();
   const { success, error: toastError } = useToast();
   const [fullName, setFullName] = useState(user?.full_name ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
@@ -37,6 +39,9 @@ export function ProfilePage() {
         phone: phone.trim(),
         preferred_language: language,
       });
+      if (language === "en" || language === "hi") {
+        setAppLanguage(language as AppLanguage);
+      }
       await refreshUser();
       success("Profile updated.");
     } catch (err) {

@@ -10,6 +10,7 @@ export interface MapMarker {
   description?: string;
   tone?: "brand" | "danger" | "warning" | "success" | "neutral";
   href?: string;
+  linkLabel?: string;
 }
 
 interface MapPanelProps {
@@ -83,7 +84,7 @@ export function MapPanel({ markers, height = "420px", center, zoom = 12, classNa
       if (marker.href) {
         const link = document.createElement("a");
         link.href = marker.href;
-        link.textContent = "Open ticket";
+        link.textContent = marker.linkLabel ?? "View details";
         link.className = "mt-1 inline-block font-medium text-brand-700 underline";
         popup.appendChild(link);
       }

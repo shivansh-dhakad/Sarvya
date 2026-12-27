@@ -13,4 +13,8 @@ export const notificationsService = {
     const data = await unwrap(api.post<ApiEnvelope<{ updated: number }>>("/notifications/read-all"));
     return data.updated;
   },
+  async unreadCount(): Promise<number> {
+    const data = await unwrap(api.get<ApiEnvelope<{ unread_count: number }>>("/notifications/unread-count"));
+    return data.unread_count;
+  },
 };

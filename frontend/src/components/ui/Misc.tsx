@@ -37,16 +37,16 @@ export function StatCard({
   loading?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-card">
+    <div className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest px-5 py-4 shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-          <p className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-900">
+          <p className="font-label text-label-sm uppercase text-light-on-surface-variant">{label}</p>
+          <p className="mt-1.5 font-headline text-2xl tracking-tight text-light-on-surface tabular-nums">
             {loading ? <Spinner className="h-5 w-5 text-slate-400" /> : value}
           </p>
-          {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
+          {hint && <p className="mt-1 text-xs text-light-on-surface-variant">{hint}</p>}
         </div>
-        {icon && <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-50 text-slate-500">{icon}</div>}
+        {icon && <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-light-secondary-container text-light-on-secondary-container">{icon}</div>}
       </div>
     </div>
   );
@@ -66,9 +66,9 @@ export function PageHeader({
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
-        {eyebrow && <p className="mb-1 text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">{eyebrow}</p>}
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">{title}</h1>
-        {description && <p className="mt-1 max-w-2xl text-sm text-slate-500">{description}</p>}
+        {eyebrow && <p className="mb-1 font-label text-label-sm uppercase text-light-primary-container">{eyebrow}</p>}
+        <h1 className="font-headline text-headline-lg text-light-on-surface">{title}</h1>
+        {description && <p className="mt-1 max-w-2xl text-sm text-light-on-surface-variant">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

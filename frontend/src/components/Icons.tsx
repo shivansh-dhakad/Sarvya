@@ -17,26 +17,12 @@ function iconProps(props: IconProps): SVGProps<SVGSVGElement> {
 
 export function LogoMark({ className = "h-8 w-8" }: { className?: string }) {
   return (
-    <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="#2a4f85" />
-      <path
-        d="M21 9.5 C21 6 11 6 11 10 C11 14 21 14 21 18 C21 22 11 22 11 18"
-        fill="none"
-        stroke="#ffffff"
-        strokeWidth="4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M21 9.5 C21 6 11 6 11 10 C11 14 21 14 21 18 C21 22 11 22 11 18"
-        fill="none"
-        stroke="#2a4f85"
-        strokeWidth="2"
-        strokeDasharray="2 2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
+    <img
+      src="/logo-mark.png"
+      alt=""
+      aria-hidden="true"
+      className={`${className} shrink-0 object-contain`}
+    />
   );
 }
 

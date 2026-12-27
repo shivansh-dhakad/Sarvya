@@ -1,5 +1,5 @@
 import { api, unwrap, unwrapPaged } from "./api";
-import type { ApiEnvelope, Paged, Ticket, TicketSummary } from "../types";
+import type { ApiEnvelope, Paged, Ticket, TicketSummary, TicketTrackingData } from "../types";
 import { buildQuery } from "../utils/format";
 
 export interface TicketListParams {
@@ -52,5 +52,22 @@ export const ticketsService = {
     form.append("evidence_type", evidenceType);
     if (note) form.append("note", note);
     await api.post(`/tickets/${ticketId}/evidence`, form);
+  },
+  async track(ticketId: string): Promise<TicketTrackingData> {
+    return unwrap(api.get<ApiEnvelope<TicketTrackingData>>(`/tickets/${ticketId}/track`));
+  },
+  async submitFeedback(
+    ticketId: string,
+    payload: { feedback_type: "confirm_repair" | "dispute_repair"; comment?: string },
+  ): Promise<{ ticket_status: string; closed: boolean; message: string }> {
+    return unwrap(
+      api.post<ApiEnvelope<{ ticket_status: string; closed: boolean; message: string }>>(
+        `/tickets/${ticketId}/feedback`,
+        payload,
+      ),
+    );
+  },
+  async linkReports(ticketId: string, reportIds: string[], note?: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/reports`, { report_ids: reportIds, note }));
   },
 };

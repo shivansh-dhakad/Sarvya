@@ -15,6 +15,7 @@ import { AuthorityReportsPage } from "../pages/authority/AuthorityReportsPage";
 import { TicketDetailPage } from "../pages/authority/TicketDetailPage";
 import { TicketsPage } from "../pages/authority/TicketsPage";
 import { CitizenDashboard } from "../pages/citizen/CitizenDashboard";
+import { CitizenTicketTrackingPage } from "../pages/citizen/CitizenTicketTrackingPage";
 import { MyReportsPage } from "../pages/citizen/MyReportsPage";
 import { NewReportPage } from "../pages/citizen/NewReportPage";
 import { ReportDetailPage } from "../pages/citizen/ReportDetailPage";
@@ -59,6 +60,7 @@ export function AppRoutes() {
         <Route path="report" element={<NewReportPage />} />
         <Route path="reports" element={<MyReportsPage />} />
         <Route path="reports/:reportId" element={<ReportDetailPage />} />
+        <Route path="tickets/:ticketId" element={<CitizenTicketTrackingPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="profile" element={<ProfilePage />} />
       </Route>

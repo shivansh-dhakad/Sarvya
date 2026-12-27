@@ -9,7 +9,7 @@ export function Card({
   className?: string;
   as?: "div" | "section" | "article";
 }) {
-  return <Tag className={`rounded-xl border border-slate-200 bg-white shadow-card ${className}`}>{children}</Tag>;
+  return <Tag className={`rounded-lg border border-light-outline-variant bg-light-surface-container-lowest shadow-sm ${className}`}>{children}</Tag>;
 }
 
 export function CardHeader({
@@ -24,10 +24,10 @@ export function CardHeader({
   className?: string;
 }) {
   return (
-    <div className={`flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 ${className}`}>
+    <div className={`flex flex-wrap items-start justify-between gap-3 border-b border-light-outline-variant/60 px-5 py-4 ${className}`}>
       <div className="min-w-0">
-        <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-        {description && <p className="mt-0.5 text-sm text-slate-500">{description}</p>}
+        <h2 className="font-headline text-base font-normal text-light-on-surface">{title}</h2>
+        {description && <p className="mt-0.5 text-sm text-light-on-surface-variant">{description}</p>}
       </div>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
     </div>

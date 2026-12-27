@@ -2,12 +2,12 @@ import type { ReactNode } from "react";
 import type { Tone } from "../../types";
 
 const toneClasses: Record<Tone, string> = {
-  neutral: "border-slate-200 bg-slate-100 text-slate-700",
-  info: "border-sky-200 bg-sky-50 text-sky-700",
-  success: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  warning: "border-amber-200 bg-amber-50 text-amber-800",
-  danger: "border-red-200 bg-red-50 text-red-700",
-  brand: "border-brand-200 bg-brand-50 text-brand-800",
+  neutral: "border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant",
+  info: "border-light-outline-variant bg-light-secondary-container text-light-on-secondary-container",
+  success: "border-emerald-200 bg-success-container text-on-success-container",
+  warning: "border-amber-200 bg-warning-container text-on-warning-container",
+  danger: "border-red-200 bg-light-error-container text-light-on-error-container",
+  brand: "border-light-primary-container/30 bg-light-secondary-container text-light-primary",
 };
 
 export function Badge({

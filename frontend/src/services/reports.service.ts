@@ -12,7 +12,7 @@ export interface ReportListParams {
 }
 
 export interface CreateReportInput {
-  description: string;
+  description?: string;
   damage_type: string;
   severity_claim?: string | null;
   latitude: number;
@@ -20,6 +20,10 @@ export interface CreateReportInput {
   jurisdiction_id: string;
   address_text?: string;
   client_uuid?: string;
+  gps_accuracy_m?: number | null;
+  captured_at?: string | null;
+  location_source?: "gps" | "manual";
+  image_roles?: ("context" | "detail")[];
 }
 
 export const reportsService = {
@@ -39,7 +43,7 @@ export const reportsService = {
    */
   async createWithImages(input: CreateReportInput, files: File[]): Promise<Report> {
     const form = new FormData();
-    form.append("description", input.description);
+    if (input.description) form.append("description", input.description);
     form.append("damage_type", input.damage_type);
     if (input.severity_claim) form.append("severity_claim", input.severity_claim);
     form.append("latitude", String(input.latitude));
@@ -47,15 +51,25 @@ export const reportsService = {
     form.append("jurisdiction_id", input.jurisdiction_id);
     if (input.address_text) form.append("address_text", input.address_text);
     if (input.client_uuid) form.append("client_uuid", input.client_uuid);
+    if (input.gps_accuracy_m !== undefined && input.gps_accuracy_m !== null) {
+      form.append("gps_accuracy_m", String(input.gps_accuracy_m));
+    }
+    if (input.captured_at) form.append("captured_at", input.captured_at);
+    if (input.location_source) form.append("location_source", input.location_source);
+    if (input.image_roles && input.image_roles.length > 0) {
+      form.append("image_roles", JSON.stringify(input.image_roles));
+    }
     for (const file of files) form.append("images", file, file.name);
     const headers: Record<string, string> = {};
     if (input.client_uuid) headers["Idempotency-Key"] = input.client_uuid;
     // Uploads can be larger than normal JSON calls; give the server more time.
     return unwrap(api.post<ApiEnvelope<Report>>("/reports", form, { headers, timeout: 60000 }));
   },
-  async addImage(reportId: string, file: File): Promise<Report> {
+  async addImage(reportId: string, file: File, imageRole?: "context" | "detail", capturedAt?: string): Promise<Report> {
     const form = new FormData();
     form.append("file", file);
+    if (imageRole) form.append("image_role", imageRole);
+    if (capturedAt) form.append("captured_at", capturedAt);
     return unwrap(api.post<ApiEnvelope<Report>>(`/reports/${reportId}/images`, form, { timeout: 60000 }));
   },
   async getStatus(reportId: string): Promise<ReportStatusResponse> {

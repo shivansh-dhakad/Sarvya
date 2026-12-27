@@ -105,14 +105,28 @@ export interface ReportImage {
   id: string;
   report_id: string;
   storage_provider: string;
-  storage_path: string;
+  storage_path?: string;
   original_filename: string | null;
   mime_type: string | null;
   size_bytes: number | null;
+  width?: number | null;
+  height?: number | null;
   checksum_sha256: string | null;
   is_primary: boolean;
+  image_role?: "context" | "detail" | string;
+  captured_at?: string | null;
+  redaction_status?: "pending" | "redacted" | "clean" | "skipped" | "failed" | string;
+  redaction_summary?: {
+    status?: string;
+    faces_blurred?: number;
+    plates_blurred?: number;
+    exif_stripped?: boolean;
+    method?: string;
+  } | null;
   created_at: string;
   url: string | null;
+  redacted_url?: string | null;
+  thumbnail_url?: string | null;
 }
 
 export interface TicketRef {
@@ -120,6 +134,8 @@ export interface TicketRef {
   ticket_number: string;
   status: TicketStatus;
   priority: TicketPriority;
+  is_merged?: boolean;
+  report_count?: number;
 }
 
 export interface BoundingBox {
@@ -249,6 +265,10 @@ export interface Report {
   severity_claim: SeverityLevel | null;
   location: GeoPoint | null;
   address_text: string | null;
+  gps_accuracy_m?: number | null;
+  captured_at?: string | null;
+  location_source?: "gps" | "manual" | string;
+  location_verified?: boolean;
   status: ReportStatus;
   processing_status: ReportProcessingStatus;
   requires_manual_review: boolean;
@@ -257,6 +277,7 @@ export interface Report {
   created_at: string;
   updated_at: string;
   images: ReportImage[];
+  thumbnail_url?: string | null;
   ticket: TicketRef | null;
   prediction: PredictionSummary | null;
 }
@@ -356,6 +377,9 @@ export interface Notification {
   id: string;
   user_id: string;
   type: NotificationType;
+  event_type?: string | null;
+  channels?: string[];
+  metadata?: Record<string, unknown>;
   title: string;
   body: string | null;
   entity_type: string | null;
@@ -363,6 +387,77 @@ export interface Notification {
   is_read: boolean;
   read_at: string | null;
   created_at: string;
+}
+
+export interface CitizenFeedbackItem {
+  id: string;
+  ticket_id: string;
+  report_id: string | null;
+  user_id: string;
+  user_name: string | null;
+  feedback_type: "confirm_repair" | "dispute_repair";
+  comment: string | null;
+  created_at: string;
+}
+
+export interface TicketTimelineStep {
+  key:
+    | "submitted"
+    | "ai_processing"
+    | "verified"
+    | "assigned"
+    | "repair_in_progress"
+    | "repair_submitted"
+    | "closed";
+  state: "completed" | "current" | "pending";
+  timestamp: string | null;
+}
+
+export interface TicketTrackingData {
+  id: string;
+  ticket_number: string;
+  title: string;
+  description: string | null;
+  status: TicketStatus;
+  priority: TicketPriority;
+  damage_type: DamageType;
+  jurisdiction: JurisdictionSummary | null;
+  location: GeoPoint | null;
+  report_count: number;
+  is_merged_ticket: boolean;
+  assigned_team: string | null;
+  sla_due_at: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+  timeline: TicketTimelineStep[];
+  authority_updates: {
+    id: string;
+    from_status: TicketStatus | null;
+    to_status: TicketStatus;
+    reason: string | null;
+    changed_at: string | null;
+    actor_role: string;
+  }[];
+  repair_evidence: {
+    id: string;
+    evidence_type: EvidenceType;
+    note: string | null;
+    captured_at: string | null;
+    created_at: string;
+    url: string | null;
+  }[];
+  my_reports: {
+    id: string;
+    reference_code: string;
+    status: ReportStatus;
+    processing_status: ReportProcessingStatus;
+    is_primary: boolean;
+    is_merged: boolean;
+    submitted_at: string | null;
+  }[];
+  feedback: CitizenFeedbackItem[];
+  can_submit_feedback: boolean;
 }
 
 export interface ScoringFactor {
@@ -428,8 +523,22 @@ export interface Hotspot {
   created_at: string;
 }
 
+export interface CitizenMapReport {
+  id: string;
+  reference_code: string;
+  status: ReportStatus;
+  damage_type: DamageType;
+  location: GeoPoint;
+  location_verified: boolean;
+  ticket_id: string | null;
+  ticket_number: string | null;
+}
+
 export interface AllocationSummary {
   total_reports: number;
+  under_review_reports: number;
+  active_tickets: number;
+  resolved_reports: number;
   by_status: Record<string, number>;
   linked_tickets: number;
   unread_notifications: number;
@@ -438,6 +547,7 @@ export interface AllocationSummary {
 export interface CitizenDashboardData {
   summary: AllocationSummary;
   recent_reports: Report[];
+  map_reports: CitizenMapReport[];
 }
 
 export interface AuthoritySummary {
