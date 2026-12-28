@@ -203,8 +203,8 @@ def test_multipart_submission_returns_immediately_and_enqueues_job(client, world
     assert report["prediction"] is None
     assert len(report["images"]) == 1
     assert report["images"][0]["is_primary"] is True
-    assert report["status"] == "submitted"
-    assert report["ticket"] is None
+    assert report["status"] == "linked_to_ticket"
+    assert report["ticket"] is not None  # Phase 4: first report links a ticket
 
     status = _status(client, citizen, report["id"])
     assert status["processing_status"] == "queued"
@@ -275,10 +275,11 @@ def test_worker_persists_predictions_preview_and_notifies(client, world, stub_en
     assert detail["processing_status"] == "completed"
     assert detail["prediction"]["decision"] == "damage_detected"
     assert detail["prediction"]["annotated_preview_url"] == data["annotated_preview_url"]
-    # Model output never changes the citizen's claim, the report workflow or ticket data.
-    assert detail["status"] == "submitted"
+    # Model output never changes the citizen's claim or the ticket scoring data.
+    assert detail["status"] == "linked_to_ticket"
     assert detail["severity_claim"] == "high"
-    assert detail["ticket"] is None
+    assert detail["ticket"] is not None
+    assert detail["ticket"]["priority"] == report["ticket"]["priority"]
 
     notifications = db.session.scalars(
         select(Notification).where(Notification.user_id == world["citizen"].id)
@@ -348,7 +349,7 @@ def test_no_damage_case_allows_manual_review_without_claiming_road_is_clean(
     detail = client.get(f"/api/v1/reports/{report['id']}", headers=citizen).get_json()["data"]
     assert detail["requires_manual_review"] is True
     assert detail["manual_review"]["requested"] is True
-    assert detail["status"] == "submitted"
+    assert detail["status"] == "linked_to_ticket"
     assert _predictions(client, citizen, report["id"])["requires_manual_review"] is True
     assert _count(AuditLog, AuditLog.action == "report.manual_review_requested") == 1
 
@@ -366,7 +367,9 @@ def test_manual_review_is_reporter_only_and_for_open_reports(client, world, stub
     by_authority = client.post(f"/api/v1/reports/{report['id']}/manual-review", headers=authority, json={})
     assert by_authority.status_code == 403
 
-    client.post(f"/api/v1/reports/{report['id']}/withdraw", headers=citizen)
+    ticket_id = report["ticket"]["id"]
+    client.post(f"/api/v1/tickets/{ticket_id}/status", headers=authority, json={"status": "triaged"})
+    client.post(f"/api/v1/tickets/{ticket_id}/status", headers=authority, json={"status": "rejected"})
     withdrawn = client.post(f"/api/v1/reports/{report['id']}/manual-review", headers=citizen, json={})
     assert withdrawn.status_code == 409
 
@@ -392,7 +395,7 @@ def test_poor_quality_image_goes_to_manual_review_with_reasons(client, world, st
     detail = client.get(f"/api/v1/reports/{report['id']}", headers=citizen).get_json()["data"]
     assert detail["processing_status"] == "completed"
     assert detail["requires_manual_review"] is True
-    assert detail["status"] == "submitted"
+    assert detail["status"] == "linked_to_ticket"
 
     notification = db.session.scalar(
         select(Notification).where(

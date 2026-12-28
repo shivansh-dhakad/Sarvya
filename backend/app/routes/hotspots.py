@@ -30,9 +30,29 @@ def list_hotspots():
     return paginated_response([item.to_dict() for item in items], page=page, per_page=per_page, total=total)
 
 
+@bp.get("/<uuid:hotspot_id>")
+@authenticate
+@require_roles_or_permission("hotspots.manage", "authority")
+def get_hotspot(hotspot_id):
+    hotspot = hotspot_service.get_hotspot(g.current_user, hotspot_id)
+    return success_response(hotspot.to_dict())
+
+
 @bp.post("")
 @authenticate
 @require_roles_or_permission("hotspots.manage", "authority")
 def create_hotspot():
     hotspot = hotspot_service.create_hotspot(g.current_user, json_body())
     return created_response(hotspot.to_dict(), message="Hotspot created.")
+
+
+@bp.post("/detect")
+@authenticate
+@require_roles_or_permission("hotspots.manage", "authority")
+def detect_hotspots():
+    payload = request.get_json(silent=True) or {}
+    jurisdiction_id = payload.get("jurisdiction_id")
+    if g.current_user.role.value == "authority":
+        jurisdiction_id = g.current_user.jurisdiction_id
+    result = hotspot_service.detect_hotspots(jurisdiction_id)
+    return success_response(result, message="Hotspot detection completed.")

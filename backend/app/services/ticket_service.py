@@ -217,14 +217,17 @@ def create_ticket(actor, payload: dict) -> DamageTicket:
     first_reported = min(submitted) if submitted else None
     last_reported = max(submitted) if submitted else None
 
-    score = scoring_service.calculate_score(
+    score = scoring_service.calculate_priority(
         damage_type=resolved_damage_type,
         severity_claim=verified_severity
         or scoring_service.highest_severity(
             [report.severity_claim.value if report.severity_claim else None for report in reports]
         ),
-        report_count=len(reports) or 1,
-        last_reported_at=last_reported,
+        unique_reports=len({report.reporter_id for report in reports}) or 1,
+        pending_since=first_reported,
+        road_class=segment.road_class if segment else None,
+        near_school_hospital=segment.near_school_hospital if segment else None,
+        traffic_exposure=float(segment.traffic_exposure) if (segment and segment.traffic_exposure is not None) else None,
     )
 
     ticket = DamageTicket(
@@ -241,6 +244,7 @@ def create_ticket(actor, payload: dict) -> DamageTicket:
         severity_score=Decimal(str(score["score"])),
         verified_severity=SeverityLevel(verified_severity) if verified_severity else None,
         report_count=len(reports),
+        unique_reporter_count=len({report.reporter_id for report in reports}),
         first_reported_at=first_reported,
         last_reported_at=last_reported,
         created_by=actor.id,
@@ -277,6 +281,12 @@ def create_ticket(actor, payload: dict) -> DamageTicket:
             entity_id=str(ticket.id),
         )
 
+    # Persist the explainable scoring record (factor values, weights, version, timestamp).
+    saved_score = scoring_service.apply_score_to_ticket(ticket, trigger="manual_ticket_created")
+    if priority is not None:
+        ticket.priority = TicketPriority(priority)
+    scoring_service.refresh_road_segment_by_id(ticket.road_segment_id)
+
     db.session.add(
         TicketStatusHistory(
             ticket_id=ticket.id,
@@ -285,10 +295,10 @@ def create_ticket(actor, payload: dict) -> DamageTicket:
             changed_by=actor.id,
             reason="Ticket created",
             details={
-                "priority_score": score["score"],
+                "priority_score": saved_score["score"],
                 "priority": ticket.priority.value,
-                "scoring_configuration_version": score["configuration_version"],
-                "score_components": score["components"],
+                "scoring_configuration_version": saved_score["configuration_version"],
+                "factor_scores": {entry["factor_key"]: entry["normalized"] for entry in saved_score["factors"]},
             },
         )
     )
@@ -297,7 +307,7 @@ def create_ticket(actor, payload: dict) -> DamageTicket:
         details={
             "ticket_number": ticket.ticket_number,
             "priority": ticket.priority.value,
-            "priority_score": score["score"],
+            "priority_score": saved_score["score"],
             "linked_reports": len(reports),
         },
     )
@@ -406,22 +416,19 @@ def update_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
     if has_coordinates:
         ticket.location = make_point(latitude, longitude)
 
-    score_inputs_touched = any(key in payload for key in ("damage_type", "verified_severity")) or recalculate
+    score_inputs_touched = (
+        any(key in payload for key in ("damage_type", "verified_severity", "road_segment_id", "recalculate_priority"))
+        or recalculate
+    )
     if score_inputs_touched:
-        reports = [link.report for link in ticket.report_links if link.report is not None]
-        score = scoring_service.calculate_score(
-            damage_type=ticket.damage_type.value,
-            severity_claim=_severity_for_scoring(ticket, reports),
-            report_count=ticket.report_count or len(reports) or 1,
-            last_reported_at=ticket.last_reported_at,
-        )
-        ticket.priority_score = Decimal(str(score["score"]))
-        ticket.severity_score = Decimal(str(score["score"]))
+        score = scoring_service.apply_score_to_ticket(ticket, trigger="ticket_updated")
         if priority is None:
             ticket.priority = score["priority"]
+        scoring_service.refresh_road_segment_by_id(ticket.road_segment_id)
 
     if priority is not None:
         ticket.priority = TicketPriority(priority)
+        scoring_service.refresh_road_segment_by_id(ticket.road_segment_id)
 
     audit_service.log(
         "ticket.update", entity_type="ticket", entity_id=str(ticket.id),
@@ -503,6 +510,7 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
             entity_type="ticket",
             entity_id=str(ticket.id),
         )
+    scoring_service.refresh_road_segment_by_id(ticket.road_segment_id)
     audit_service.log(
         "ticket.status_change", entity_type="ticket", entity_id=str(ticket.id),
         details={"from": current.value, "to": new_status.value, "reason": reason},
@@ -723,6 +731,14 @@ def link_reports_to_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
         )
         report.status = ReportStatus.LINKED_TO_TICKET
         ticket.report_count = (ticket.report_count or 0) + 1
+        ticket.unique_reporter_count = len(
+            {
+                link.report.reporter_id
+                for link in ticket.report_links
+                if link.report is not None
+            }
+            | {report.reporter_id}
+        )
         if report.submitted_at is not None:
             if ticket.first_reported_at is None or report.submitted_at < ticket.first_reported_at:
                 ticket.first_reported_at = report.submitted_at
@@ -739,6 +755,9 @@ def link_reports_to_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
             entity_id=str(ticket.id),
         )
 
+    db.session.flush()
+    scoring_service.apply_score_to_ticket(ticket, trigger="reports_merged")
+    scoring_service.refresh_road_segment_by_id(ticket.road_segment_id)
     db.session.add(
         TicketStatusHistory(
             ticket_id=ticket.id,

@@ -136,7 +136,7 @@ def test_manual_location_is_marked_unverified_and_roles_stored(client, world):
     assert dup.get_json()["data"]["id"] == report["id"]
 
     # Citizen list hides private raw storage_path and exposes redacted thumbnails.
-    listed = client.get("/api/v1/reports?status=pending", headers=citizen)
+    listed = client.get("/api/v1/reports", headers=citizen)
     assert listed.status_code == 200
     items = listed.get_json()["data"]
     assert len(items) == 1
@@ -175,21 +175,12 @@ def test_ticket_tracking_merge_feedback_and_notifications(client, world):
         },
     ).get_json()["data"]
 
-    # Authority creates ticket with r1
-    ticket = client.post(
-        "/api/v1/tickets",
-        headers=authority,
-        json={"title": "Fix pothole", "report_ids": [r1["id"]]},
-    ).get_json()["data"]
-
-    # Authority merges r2 into the existing ticket
-    merged = client.post(
-        f"/api/v1/tickets/{ticket['id']}/reports",
-        headers=authority,
-        json={"report_ids": [r2["id"]], "note": "Same pothole cluster"},
-    )
-    assert merged.status_code == 200, merged.get_json()
-    assert merged.get_json()["data"]["report_count"] == 2
+    # Phase 4: the first report created the ticket and the nearby matching report merged into it.
+    assert r1["ticket"] is not None
+    assert r2["ticket"] is not None
+    assert r2["ticket"]["id"] == r1["ticket"]["id"]
+    ticket = client.get(f"/api/v1/tickets/{r1['ticket']['id']}", headers=authority).get_json()["data"]
+    assert ticket["report_count"] == 2
 
     # Unrelated user cannot track ticket (admin can; citizen2 IS linked now so can track)
     track1 = client.get(f"/api/v1/tickets/{ticket['id']}/track", headers=citizen1)

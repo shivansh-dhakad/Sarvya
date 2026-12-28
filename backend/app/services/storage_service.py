@@ -20,6 +20,7 @@ from flask import current_app
 from werkzeug.utils import secure_filename
 
 from app.utils.errors import ExternalServiceError, ValidationError
+from app.utils.supabase_compat import supabase_headers
 
 logger = logging.getLogger("pavexa.storage")
 
@@ -38,9 +39,18 @@ def _sniff(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _supabase_secret_key(config) -> str:
+    """Resolve the server-side Supabase key (new secret key or legacy service_role)."""
+    return (
+        config.get("SUPABASE_SECRET_KEY")
+        or config.get("SUPABASE_SERVICE_ROLE_KEY")
+        or ""
+    ).strip()
+
+
 def _uses_supabase() -> bool:
     config = current_app.config
-    return bool(config.get("SUPABASE_URL") and config.get("SUPABASE_SERVICE_ROLE_KEY"))
+    return bool(config.get("SUPABASE_URL") and _supabase_secret_key(config))
 
 
 def upload_image(file_storage, *, folder: str) -> dict:
@@ -97,12 +107,11 @@ def upload_image(file_storage, *, folder: str) -> dict:
 
 def _upload_supabase(storage_path: str, data: bytes, mime: str, config) -> None:
     url = f"{config['SUPABASE_URL']}/storage/v1/object/{config['SUPABASE_STORAGE_BUCKET']}/{storage_path}"
-    headers = {
-        "Authorization": f"Bearer {config['SUPABASE_SERVICE_ROLE_KEY']}",
-        "apikey": config["SUPABASE_SERVICE_ROLE_KEY"],
-        "Content-Type": mime,
-        "x-upsert": "false",
-    }
+    headers = supabase_headers(
+        _supabase_secret_key(config),
+        content_type=mime,
+        extra={"x-upsert": "false"},
+    )
     try:
         response = requests.post(url, headers=headers, data=data, timeout=30)
     except requests.RequestException as exc:
@@ -118,10 +127,7 @@ def read_image_bytes(storage_provider: str, storage_path: str) -> bytes:
     config = current_app.config
     if storage_provider == "supabase" and _uses_supabase():
         url = f"{config['SUPABASE_URL']}/storage/v1/object/{config['SUPABASE_STORAGE_BUCKET']}/{storage_path}"
-        headers = {
-            "Authorization": f"Bearer {config['SUPABASE_SERVICE_ROLE_KEY']}",
-            "apikey": config["SUPABASE_SERVICE_ROLE_KEY"],
-        }
+        headers = supabase_headers(_supabase_secret_key(config))
         try:
             response = requests.get(url, headers=headers, timeout=30)
         except requests.RequestException as exc:
@@ -230,11 +236,7 @@ def get_image_url(storage_provider: str, storage_path: str, *, ttl_seconds: int 
 
     bucket = config["SUPABASE_STORAGE_BUCKET"]
     url = f"{config['SUPABASE_URL']}/storage/v1/object/sign/{bucket}/{storage_path}"
-    headers = {
-        "Authorization": f"Bearer {config['SUPABASE_SERVICE_ROLE_KEY']}",
-        "apikey": config["SUPABASE_SERVICE_ROLE_KEY"],
-        "Content-Type": "application/json",
-    }
+    headers = supabase_headers(_supabase_secret_key(config), content_type="application/json")
     try:
         response = requests.post(url, headers=headers, json={"expiresIn": config["SUPABASE_STORAGE_SIGNED_URL_TTL"]}, timeout=15)
         if response.status_code != 200:

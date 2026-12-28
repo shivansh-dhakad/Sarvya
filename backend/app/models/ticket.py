@@ -52,6 +52,14 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     priority_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
     # Configurable severity factors, never a model prediction alone (see scoring_service).
     severity_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    # Phase 4: explainable scoring record (factor values, weights, config version, timestamp).
+    priority_factors: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    scoring_configuration_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("scoring_configurations.id", ondelete="SET NULL"), nullable=True
+    )
+    scoring_config_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unique_reporter_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # Human (authority) verified severity overrides the calculated value.
     verified_severity: Mapped[SeverityLevel | None] = mapped_column(enum_column(SeverityLevel), nullable=True)
     report_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -103,6 +111,10 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "jurisdiction": self.jurisdiction.to_summary() if self.jurisdiction else None,
             "road_segment": self.road_segment.to_summary() if self.road_segment else None,
             "report_count": self.report_count,
+            "unique_reporter_count": self.unique_reporter_count or 0,
+            "scoring_config_version": self.scoring_config_version,
+            "scored_at": iso(self.scored_at),
+            "priority_explanation": self.priority_factors,
             "location": self.location.to_dict() if hasattr(self.location, "to_dict") else None,
             "sla_due_at": iso(self.sla_due_at),
             "resolved_at": iso(self.resolved_at),

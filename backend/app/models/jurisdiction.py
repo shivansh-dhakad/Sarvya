@@ -5,7 +5,8 @@ import uuid
 from decimal import Decimal
 
 import sqlalchemy as sa
-from sqlalchemy import Boolean, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
+from datetime import datetime
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions import db
@@ -61,6 +62,13 @@ class RoadSegment(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     geometry: Mapped[object | None] = mapped_column(Geography("LINESTRING"), nullable=True)
     length_m: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
+    # Phase 4 road-health and factor inputs. Null means unavailable (never fabricated).
+    condition_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    active_ticket_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_inspection_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_condition_calculated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    traffic_exposure: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    near_school_hospital: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     jurisdiction = relationship("Jurisdiction", back_populates="road_segments")
 
@@ -84,6 +92,12 @@ class RoadSegment(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
                 "road_class": self.road_class,
                 "geometry": wkt_to_geojson(self.geometry),
                 "length_m": float(self.length_m) if self.length_m is not None else None,
+                "condition_score": float(self.condition_score) if self.condition_score is not None else None,
+                "active_ticket_count": self.active_ticket_count or 0,
+                "last_inspection_at": iso(self.last_inspection_at),
+                "last_condition_calculated_at": iso(self.last_condition_calculated_at),
+                "traffic_exposure": float(self.traffic_exposure) if self.traffic_exposure is not None else None,
+                "near_school_hospital": self.near_school_hospital,
                 "is_active": self.is_active,
                 "jurisdiction": self.jurisdiction.to_summary() if self.jurisdiction else None,
                 "created_at": iso(self.created_at),

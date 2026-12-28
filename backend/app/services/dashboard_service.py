@@ -169,7 +169,11 @@ def authority_dashboard(user) -> dict:
             selectinload(DamageTicket.assignments).selectinload(TicketAssignment.assignee),
         )
         .where(*base, DamageTicket.location.is_not(None))
-        .order_by(DamageTicket.priority_score.desc().nullslast())
+        .order_by(
+            DamageTicket.priority_score.desc().nullslast(),
+            DamageTicket.created_at.desc(),
+            DamageTicket.id.asc(),
+        )
         .limit(250)
     ).all()
 

@@ -29,6 +29,7 @@ from app.utils.errors import (
     ValidationError,
 )
 from app.utils.security import role_value
+from app.utils.supabase_compat import supabase_headers
 
 logger = logging.getLogger("pavexa.auth")
 
@@ -102,13 +103,19 @@ class SupabaseAuthProvider:
     is_external = True
     TIMEOUT_SECONDS = 15
 
-    def __init__(self, *, url: str, anon_key: str, service_role_key: str, jwt_secret: str = "",
-                 audience: str = "authenticated"):
-        if not url or not service_role_key:
-            raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for the Supabase auth provider.")
+    def __init__(self, *, url: str, publishable_key: str = "", secret_key: str = "", jwt_secret: str = "",
+                 audience: str = "authenticated", anon_key: str = "", service_role_key: str = ""):
+        # Accept the legacy keyword names too so old callers keep working.
+        publishable = (publishable_key or anon_key or "").strip()
+        secret = (secret_key or service_role_key or "").strip()
+        if not url or not secret:
+            raise RuntimeError(
+                "SUPABASE_URL and SUPABASE_SECRET_KEY are required for the Supabase auth provider "
+                "(the legacy SUPABASE_SERVICE_ROLE_KEY name is also accepted)."
+            )
         self.url = url.rstrip("/")
-        self.anon_key = anon_key
-        self.service_role_key = service_role_key
+        self.publishable_key = publishable
+        self.secret_key = secret
         self.jwt_secret = jwt_secret
         self.audience = audience or "authenticated"
         self._jwk_client = None
@@ -116,11 +123,9 @@ class SupabaseAuthProvider:
     # -- HTTP helpers --------------------------------------------------------
     def _request(self, method: str, path: str, *, api_key: str, body: dict | None = None,
                  bearer: str | None = None, params: dict | None = None) -> requests.Response:
-        headers = {
-            "apikey": api_key,
-            "Authorization": f"Bearer {bearer or api_key}",
-            "Content-Type": "application/json",
-        }
+        # New sb_publishable_/sb_secret_ keys go on `apikey` only. Legacy JWT keys
+        # also go on Authorization; user tokens always use the bearer header.
+        headers = supabase_headers(api_key, bearer=bearer, content_type="application/json")
         try:
             return requests.request(
                 method, f"{self.url}/auth/v1{path}", headers=headers, json=body, params=params,
@@ -161,7 +166,7 @@ class SupabaseAuthProvider:
         response = self._request(
             "POST",
             "/admin/users",
-            api_key=self.service_role_key,
+            api_key=self.secret_key,
             body={"email": email, "password": password, "email_confirm": True, "user_metadata": metadata or {}},
         )
         if response.status_code in (200, 201):
@@ -180,7 +185,7 @@ class SupabaseAuthProvider:
         response = self._request(
             "POST",
             "/token",
-            api_key=self.anon_key or self.service_role_key,
+            api_key=self.publishable_key or self.secret_key,
             params={"grant_type": "password"},
             body={"email": email, "password": password},
         )
@@ -195,7 +200,7 @@ class SupabaseAuthProvider:
         response = self._request(
             "POST",
             "/token",
-            api_key=self.anon_key or self.service_role_key,
+            api_key=self.publishable_key or self.secret_key,
             params={"grant_type": "refresh_token"},
             body={"refresh_token": refresh_token},
         )
@@ -208,7 +213,7 @@ class SupabaseAuthProvider:
     def sign_out(self, access_token: str) -> None:
         try:
             response = self._request(
-                "POST", "/logout", api_key=self.service_role_key, bearer=access_token,
+                "POST", "/logout", api_key=self.secret_key, bearer=access_token,
             )
             if response.status_code >= 400:
                 logger.warning("Supabase sign-out returned %s", response.status_code)
@@ -261,20 +266,28 @@ def create_auth_provider(app):
     requested = (config.get("AUTH_PROVIDER") or "auto").lower()
     environment = config.get("ENVIRONMENT", "development")
 
+    supabase_url = (config.get("SUPABASE_URL") or "").strip()
+    secret_key = (config.get("SUPABASE_SECRET_KEY") or config.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    publishable_key = (
+        config.get("SUPABASE_PUBLISHABLE_KEY") or config.get("SUPABASE_ANON_KEY") or ""
+    ).strip()
+
     if requested == "auto":
-        supabase_url = (config.get("SUPABASE_URL") or "").strip()
-        service_role_key = (config.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
-        is_configured = bool(supabase_url and service_role_key and "<project-ref>" not in supabase_url)
+        is_configured = bool(supabase_url and secret_key and "<project-ref>" not in supabase_url)
         requested = "supabase" if is_configured else "local"
 
     if requested == "supabase":
-        missing = [key for key in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY") if not config.get(key)]
-        if missing:
-            raise RuntimeError(f"Supabase auth provider requires: {', '.join(missing)}")
+        if not supabase_url:
+            raise RuntimeError("Supabase auth provider requires: SUPABASE_URL")
+        if not secret_key:
+            raise RuntimeError(
+                "Supabase auth provider requires: SUPABASE_SECRET_KEY "
+                "(legacy SUPABASE_SERVICE_ROLE_KEY is also accepted)"
+            )
         return SupabaseAuthProvider(
-            url=config["SUPABASE_URL"],
-            anon_key=config.get("SUPABASE_ANON_KEY", ""),
-            service_role_key=config["SUPABASE_SERVICE_ROLE_KEY"],
+            url=supabase_url,
+            publishable_key=publishable_key,
+            secret_key=secret_key,
             jwt_secret=config.get("SUPABASE_JWT_SECRET", ""),
             audience=config.get("SUPABASE_JWT_AUDIENCE", "authenticated"),
         )

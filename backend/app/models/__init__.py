@@ -25,7 +25,14 @@ from app.models.inference import InferenceJob, InferencePrediction, InferenceWor
 from app.models.jurisdiction import Jurisdiction, RoadSegment
 from app.models.notification import AuditLog, Notification
 from app.models.report import Report, ReportImage
-from app.models.scoring import Hotspot, ScoringConfiguration, ScoringFactor
+from app.models.scoring import (
+    FACTOR_KEY_ORDER,
+    Hotspot,
+    ScoringConfiguration,
+    ScoringFactor,
+    TicketScoreSnapshot,
+    factor_sort_key,
+)
 from app.models.ticket import CitizenTicketFeedback, DamageTicket, RepairEvidence, TicketAssignment, TicketReport, TicketStatusHistory
 from app.models.user import User, UserProfile
 
@@ -36,6 +43,7 @@ __all__ = [
     "DamageTicket",
     "DamageType",
     "EvidenceType",
+    "FACTOR_KEY_ORDER",
     "Hotspot",
     "HotspotStatus",
     "InferenceJob",
@@ -60,6 +68,7 @@ __all__ = [
     "TicketAssignment",
     "TicketPriority",
     "TicketReport",
+    "TicketScoreSnapshot",
     "TicketStatus",
     "TicketStatusHistory",
     "TimestampMixin",

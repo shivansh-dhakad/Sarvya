@@ -66,11 +66,13 @@ def test_report_lifecycle_and_validation(client, world):
     citizen = auth_headers(client, "citizen@example.com")
     report = _report(client, citizen, world["jurisdiction_a"].id)
     assert report["reference_code"].startswith("RPT-")
-    assert report["status"] == "submitted"
+    # Phase 4: the first valid report creates and links a ticket immediately.
+    assert report["status"] == "linked_to_ticket"
     assert report["location"] == {"latitude": 12.9716, "longitude": 77.5946}
     assert report["reporter"]["email"] == "citizen@example.com"
     assert report["images"] == []
-    assert report["ticket"] is None
+    assert report["ticket"] is not None
+    assert report["ticket"]["report_count"] == 1
 
     # missing location is rejected
     bad = client.post(
@@ -88,18 +90,17 @@ def test_report_lifecycle_and_validation(client, world):
     )
     assert bad_j.status_code == 422
 
-    # citizen can withdraw a report that is not linked to a ticket
+    # a report linked to a ticket cannot be withdrawn by the citizen
     withdrawn = client.post(f"/api/v1/reports/{report['id']}/withdraw", headers=citizen)
-    assert withdrawn.status_code == 200
-    assert withdrawn.get_json()["data"]["status"] == "withdrawn"
+    assert withdrawn.status_code == 409
 
-    # withdrawn reports cannot be linked to a ticket
+    # linked reports cannot be linked to a second ticket
     authority = auth_headers(client, "authority.a@example.com")
     link = client.post(
         "/api/v1/tickets", headers=authority,
-        json={"title": "Link withdrawn report", "report_ids": [report["id"]]},
+        json={"title": "Link linked report", "report_ids": [report["id"]]},
     )
-    assert link.status_code == 422
+    assert link.status_code == 409
 
 
 def test_client_uuid_makes_report_creation_idempotent(client, world):
@@ -154,9 +155,17 @@ def test_ticket_aggregates_multiple_reports_and_keeps_report_identity(client, wo
     authority = auth_headers(client, "authority.a@example.com")
 
     report1 = _report(client, citizen, world["jurisdiction_a"].id, severity_claim="high")
-    report2 = _report(client, citizen2, world["jurisdiction_a"].id, severity_claim="critical", damage_type="D40")
+    # Same damage category, a few metres away: this report merges into the first ticket.
+    report2 = _report(
+        client, citizen2, world["jurisdiction_a"].id, severity_claim="critical", damage_type="D40",
+        latitude=12.97165, longitude=77.59465,
+    )
 
-    ticket = _ticket(client, authority, None, report_ids=[report1["id"], report2["id"]])
+    assert report1["ticket"] is not None
+    assert report2["ticket"] is not None
+    assert report2["ticket"]["id"] == report1["ticket"]["id"]
+    ticket_id = report1["ticket"]["id"]
+    ticket = client.get(f"/api/v1/tickets/{ticket_id}", headers=authority).get_json()["data"]
     assert ticket["ticket_number"].startswith("TKT-")
     assert ticket["status"] == "open"
     assert ticket["report_count"] == 2
@@ -167,9 +176,9 @@ def test_ticket_aggregates_multiple_reports_and_keeps_report_identity(client, wo
     assert len(ticket["reports"]) == 2
     assert ticket["reports"][0]["is_primary"] is True
     assert {r["reporter"]["email"] for r in ticket["reports"]} == {"citizen@example.com", "citizen2@example.com"}
-    assert len(ticket["status_history"]) == 1
+    assert len(ticket["status_history"]) == 2
     assert ticket["status_history"][0]["to_status"] == "open"
-    assert ticket["status_history"][0]["details"]["priority_score"] == ticket["priority_score"]
+    assert any(entry["details"].get("priority_score") == ticket["priority_score"] for entry in ticket["status_history"])
 
     # every report still exists on its own, now linked to the ticket
     for report, headers in ((report1, citizen), (report2, citizen2)):
@@ -223,9 +232,9 @@ def test_ticket_creation_validations(client, world):
     admin_missing = client.post("/api/v1/tickets", headers=admin, json={"title": "Admin ticket without jurisdiction"})
     assert admin_missing.status_code == 422
 
-    # authority can still create a ticket for report_a
-    ok = _ticket(client, authority_a, None, report_ids=[report_a["id"]])
-    assert ok["report_count"] == 1
+    # authority can create a manual ticket with coordinates (no linked reports)
+    ok = _ticket(client, authority_a, None, latitude=12.9716, longitude=77.5946)
+    assert ok["report_count"] == 0
 
 
 def test_scoring_prefers_damage_and_severity(client, world):
@@ -236,10 +245,11 @@ def test_scoring_prefers_damage_and_severity(client, world):
         client, citizen, world["jurisdiction_a"].id, damage_type="D00", severity_claim="low"
     )
     high_report = _report(
-        client, citizen, world["jurisdiction_a"].id, damage_type="D40", severity_claim="critical"
+        client, citizen, world["jurisdiction_a"].id, damage_type="D40", severity_claim="critical",
+        latitude=12.9800, longitude=77.6000,
     )
-    low_ticket = _ticket(client, authority, None, report_ids=[low_report["id"]], damage_type="unknown")
-    high_ticket = _ticket(client, authority, None, report_ids=[high_report["id"]], damage_type="unknown")
+    low_ticket = client.get(f"/api/v1/tickets/{low_report['ticket']['id']}", headers=authority).get_json()["data"]
+    high_ticket = client.get(f"/api/v1/tickets/{high_report['ticket']['id']}", headers=authority).get_json()["data"]
 
     assert high_ticket["priority_score"] > low_ticket["priority_score"]
     assert high_ticket["damage_type"] == "D40"
@@ -250,8 +260,8 @@ def test_ticket_status_workflow_and_assignment(client, world):
     citizen = auth_headers(client, "citizen@example.com")
     authority = auth_headers(client, "authority.a@example.com")
     report = _report(client, citizen, world["jurisdiction_a"].id)
-    ticket = _ticket(client, authority, None, report_ids=[report["id"]], priority="high")
-    assert ticket["priority"] == "high"  # manual priority is respected
+    ticket = client.get(f"/api/v1/tickets/{report['ticket']['id']}", headers=authority).get_json()["data"]
+    assert ticket["priority"] in {"low", "medium", "high", "critical"}
 
     # assigning to a citizen is rejected
     bad_assignee = client.post(
@@ -362,7 +372,7 @@ def test_dashboards_return_role_data(client, world):
     admin = auth_headers(client, "admin@example.com")
 
     report = _report(client, citizen, world["jurisdiction_a"].id)
-    ticket = _ticket(client, authority, None, report_ids=[report["id"]])
+    ticket = client.get(f"/api/v1/tickets/{report['ticket']['id']}", headers=authority).get_json()["data"]
 
     citizen_dash = client.get("/api/v1/dashboard/citizen", headers=citizen)
     assert citizen_dash.status_code == 200
@@ -394,20 +404,34 @@ def test_scoring_configuration_admin_endpoints(client, world):
     admin = auth_headers(client, "admin@example.com")
     meta = client.get("/api/v1/scoring/meta", headers=admin)
     assert meta.status_code == 200
-    assert "damage_type" in meta.get_json()["data"]["factor_keys"]
+    assert "damage_severity" in meta.get_json()["data"]["factor_keys"]
 
     active = client.get("/api/v1/scoring/configurations/active", headers=admin)
     assert active.status_code == 200
     config = active.get_json()["data"]
     assert config["is_active"] is True
-    assert len(config["factors"]) == 5
+    assert len(config["factors"]) == 6
+    assert config["settings"]["spatial_matching_radius_m"] == 25
 
-    damage_factor = next(f for f in config["factors"] if f["factor_key"] == "damage_type")
-    updated = client.patch(
+    # Weight changes that break the 100% total are rejected.
+    damage_factor = next(f for f in config["factors"] if f["factor_key"] == "damage_severity")
+    invalid = client.patch(
         f"/api/v1/scoring/factors/{damage_factor['id']}", headers=admin, json={"weight": 0.5}
     )
+    assert invalid.status_code == 422
+
+    # Updating a factor creates a NEW version; the old version is kept unchanged.
+    threshold_factor = next(f for f in config["factors"] if f["factor_key"] == "priority_thresholds")
+    updated = client.patch(
+        f"/api/v1/scoring/factors/{threshold_factor['id']}", headers=admin,
+        json={"parameters": {"critical": 80, "high": 55, "medium": 35}},
+    )
     assert updated.status_code == 200
-    assert updated.get_json()["data"]["weight"] == 0.5
+    assert updated.get_json()["data"]["parameters"]["critical"] == 80
+    old_version = client.get(f"/api/v1/scoring/configurations/{config['id']}", headers=admin).get_json()["data"]
+    assert old_version["version"] == 1
+    old_threshold = next(f for f in old_version["factors"] if f["factor_key"] == "priority_thresholds")
+    assert old_threshold["parameters"]["critical"] == 75
 
     new_config = client.post(
         "/api/v1/scoring/configurations", headers=admin,
@@ -415,7 +439,7 @@ def test_scoring_configuration_admin_endpoints(client, world):
     )
     assert new_config.status_code == 201, new_config.get_json()
     created = new_config.get_json()["data"]
-    assert created["version"] == 2
+    assert created["version"] == 3
     assert created["is_active"] is True
 
     configurations = client.get("/api/v1/scoring/configurations", headers=admin).get_json()["data"]

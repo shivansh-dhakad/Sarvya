@@ -22,7 +22,25 @@ def list_road_segments():
         jurisdiction_id=request.args.get("jurisdiction_id") or None,
         include_inactive=include_inactive,
     )
-    return success_response([segment.to_dict() for segment in items])
+    return success_response([road_segment_service.serialize_road_segment(segment) for segment in items])
+
+
+@bp.get("/<uuid:segment_id>")
+@authenticate
+@require_roles_or_permission("jurisdictions.manage", "authority")
+def get_road_segment(segment_id):
+    segment = road_segment_service.get_segment(g.current_user, segment_id)
+    return success_response(road_segment_service.serialize_road_segment(segment))
+
+
+@bp.post("/<uuid:segment_id>/recalculate-health")
+@authenticate
+@require_roles_or_permission("jurisdictions.manage", "authority")
+def recalculate_road_segment_health(segment_id):
+    segment = road_segment_service.recalculate_health(g.current_user, segment_id)
+    return success_response(
+        road_segment_service.serialize_road_segment(segment), message="Road health recalculated."
+    )
 
 
 @bp.post("")
@@ -30,7 +48,7 @@ def list_road_segments():
 @require_roles_or_permission("jurisdictions.manage", "authority")
 def create_road_segment():
     segment = road_segment_service.create_road_segment(g.current_user, json_body())
-    return created_response(segment.to_dict(), message="Road segment created.")
+    return created_response(road_segment_service.serialize_road_segment(segment), message="Road segment created.")
 
 
 @bp.patch("/<uuid:segment_id>")
@@ -38,4 +56,4 @@ def create_road_segment():
 @require_roles_or_permission("jurisdictions.manage", "authority")
 def update_road_segment(segment_id):
     segment = road_segment_service.update_road_segment(g.current_user, segment_id, json_body())
-    return success_response(segment.to_dict(), message="Road segment updated.")
+    return success_response(road_segment_service.serialize_road_segment(segment), message="Road segment updated.")

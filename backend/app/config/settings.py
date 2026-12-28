@@ -5,6 +5,7 @@ from `backend/.env` when present). No secret is hardcoded here.
 """
 from __future__ import annotations
 
+import json
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -38,6 +39,31 @@ def _env_list(name: str, default: str = "") -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _supabase_key(primary_name: str, legacy_name: str) -> str:
+    """Read a Supabase API key from the new env name, falling back to the legacy name.
+
+    Accepts a plain string (`sb_publishable_...`, `sb_secret_...`, legacy `eyJ...`)
+    or a JSON object such as `{"default": "sb_secret_..."}` used by some Supabase
+    environments.
+    """
+    for name in (primary_name, legacy_name):
+        raw = (os.getenv(name) or "").strip()
+        if not raw:
+            continue
+        if raw.startswith("{"):
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                value = parsed.get("default") or next(iter(parsed.values()), "")
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+                continue
+        return raw
+    return ""
+
+
 class BaseConfig:
     """Settings shared by every environment."""
 
@@ -65,8 +91,13 @@ class BaseConfig:
 
     # Supabase -----------------------------------------------------------------
     SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
-    SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    # New Supabase API keys (settings -> API Keys -> Publishable and secret API keys).
+    # Publishable key replaces the legacy anon key; secret key replaces service_role.
+    SUPABASE_PUBLISHABLE_KEY = _supabase_key("SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY")
+    SUPABASE_SECRET_KEY = _supabase_key("SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY")
+    # Legacy aliases kept so older configs and code paths still resolve the same value.
+    SUPABASE_ANON_KEY = SUPABASE_PUBLISHABLE_KEY
+    SUPABASE_SERVICE_ROLE_KEY = SUPABASE_SECRET_KEY
     SUPABASE_JWT_SECRET = os.getenv("SUPABASE_JWT_SECRET", "")
     SUPABASE_JWT_AUDIENCE = os.getenv("SUPABASE_JWT_AUDIENCE", "authenticated")
     SUPABASE_STORAGE_BUCKET = os.getenv("SUPABASE_STORAGE_BUCKET", "report-images")
@@ -167,6 +198,8 @@ class TestingConfig(BaseConfig):
     SQLALCHEMY_ENGINE_OPTIONS = {"poolclass": StaticPool, "connect_args": {"check_same_thread": False}}
     AUTH_PROVIDER = "local"
     SUPABASE_URL = ""
+    SUPABASE_SECRET_KEY = ""
+    SUPABASE_PUBLISHABLE_KEY = ""
     SUPABASE_SERVICE_ROLE_KEY = ""
     SUPABASE_ANON_KEY = ""
     SECRET_KEY = "testing-secret-key-not-for-production"

@@ -5,7 +5,7 @@ from flask import Blueprint, current_app, g, request
 
 from app.middleware.auth import authenticate
 from app.middleware.rbac import require_roles, require_roles_or_permission
-from app.services import ticket_service
+from app.services import scoring_service, ticket_service
 from app.utils.http import json_body
 from app.utils.responses import created_response, paginated_response, success_response
 from app.utils.validators import parse_pagination
@@ -56,6 +56,14 @@ def get_ticket(ticket_id):
 def update_ticket(ticket_id):
     ticket = ticket_service.update_ticket(g.current_user, ticket_id, json_body())
     return success_response(ticket_service.serialize_ticket(ticket), message="Ticket updated.")
+
+
+@bp.get("/<uuid:ticket_id>/explanation")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def get_ticket_explanation(ticket_id):
+    ticket = ticket_service.get_ticket(g.current_user, ticket_id)
+    return success_response(scoring_service.ticket_explanation(ticket))
 
 
 @bp.post("/<uuid:ticket_id>/status")

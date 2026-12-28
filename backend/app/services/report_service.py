@@ -335,6 +335,15 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
             if redacted_meta:
                 storage_service.delete_stored_file(redacted_meta["storage_provider"], redacted_meta["storage_path"])
         raise
+
+    # Phase 4: geospatial matching. The first valid report creates a ticket; matching
+    # reports merge into it under an advisory lock (concurrency-safe, idempotent).
+    from app.services import geo_matching_service
+
+    try:
+        geo_matching_service.process_report(report.id, actor_id=user.id)
+    except Exception:  # noqa: BLE001 - keep the stored report even if matching needs a retry
+        db.session.rollback()
     return get_report(user, report.id)
 
 
@@ -344,8 +353,8 @@ def add_image(user, report_id, file_storage, *, image_role: str | None = None, c
         raise NotFoundError("Report not found.")
     if report.reporter_id != user.id:
         raise AuthorizationError("You can only add images to your own reports.")
-    if report.status not in REVIEWABLE_STATUSES:
-        raise ConflictError("Images can only be added while the report is submitted or under review.")
+    if report.status not in (*REVIEWABLE_STATUSES, ReportStatus.LINKED_TO_TICKET):
+        raise ConflictError("Images can only be added while the report is submitted, under review or linked to a ticket.")
     if len(report.images) >= MAX_IMAGES_PER_REPORT:
         raise ConflictError(f"A report can have at most {MAX_IMAGES_PER_REPORT} images.")
 

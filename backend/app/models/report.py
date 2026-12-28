@@ -50,6 +50,11 @@ class Report(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     )
     client_uuid: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Phase 4: road-segment association and duplicate-matching audit trail.
+    road_assignment_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="unassigned", server_default="unassigned"
+    )
+    match_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Phase 2: asynchronous image-analysis state. Never used to set severity or priority.
     processing_status: Mapped[ReportProcessingStatus] = mapped_column(
@@ -115,6 +120,8 @@ class Report(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
                 "reason": self.manual_review_reason,
                 "requested_by": uuid_str(self.manual_review_requested_by),
             },
+            "road_assignment_status": self.road_assignment_status or ("assigned" if self.road_segment_id else "unassigned"),
+            "match_metadata": self.match_metadata,
             "submitted_at": iso(self.submitted_at),
             "created_at": iso(self.created_at),
             "updated_at": iso(self.updated_at),

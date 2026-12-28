@@ -261,7 +261,7 @@ def request_manual_review(user, report_id, payload: dict | None = None) -> dict:
     report = report_service.get_report(user, report_id)
     if report.reporter_id != user.id:
         raise AuthorizationError("Only the reporter can request a manual review for this report.")
-    if report.status not in (ReportStatus.SUBMITTED, ReportStatus.UNDER_REVIEW):
+    if report.status not in (ReportStatus.SUBMITTED, ReportStatus.UNDER_REVIEW, ReportStatus.LINKED_TO_TICKET):
         raise ConflictError("A manual review can only be requested while the report is open for review.")
 
     already = report.manual_review_requested_at is not None
