@@ -121,7 +121,7 @@ Copy `backend/.env.example` to `backend/.env`. The important variables:
 | `APP_ENV` | `development` (default), `testing` or `production`. |
 | `SECRET_KEY` | Flask secret and local JWT signing key. Change it for any shared environment. |
 | `DATABASE_URL` | Supabase PostgreSQL connection string. Empty → local SQLite `backend/instance/pavexa_dev.db`. |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Supabase project credentials. The service-role key stays on the server. |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` | Supabase project credentials (new API keys). The publishable key replaces the old `anon` key and the secret key replaces `service_role`. Legacy `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` names still work as a fallback. The secret key stays on the server. |
 | `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_AUDIENCE` | Access token verification (HS256 secret; when empty the JWKS endpoint is used). |
 | `SUPABASE_STORAGE_BUCKET`, `SUPABASE_STORAGE_SIGNED_URL_TTL` | Supabase Storage bucket and signed URL lifetime. |
 | `AUTH_PROVIDER` | `auto` (default: Supabase when configured, else local), `supabase`, or `local`. `local` is not allowed in production. |
@@ -144,7 +144,7 @@ No secret is hardcoded in source. Never commit `.env` files.
 ## Using Supabase (production target)
 
 1. Create a Supabase project and run the migration against its PostgreSQL database: set `DATABASE_URL`, then `flask db upgrade`. The migration enables the `postgis` extension and creates geography columns with GIST indexes.
-2. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and (optionally) `SUPABASE_JWT_SECRET`.
+2. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` and (optionally) `SUPABASE_JWT_SECRET`. Old `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` values are also accepted.
 3. Create the storage bucket named by `SUPABASE_STORAGE_BUCKET` (default `report-images`). Report images are uploaded there and served with signed URLs.
 4. Set `AUTH_PROVIDER=supabase` (or keep `auto`). The backend creates accounts with the Supabase admin API, signs users in through `/auth/v1/token`, and verifies access tokens.
 5. Seed once (`flask seed`) and bootstrap the first administrator (`flask create-admin`). There is no public administrator signup.
