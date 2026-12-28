@@ -42,6 +42,7 @@ from app.models import (
     TicketStatus,
     utcnow,
 )
+from app.services import audit_service
 from app.utils.errors import ConflictError, NotFoundError, ValidationError
 from app.utils.serializers import iso
 from app.utils.validators import Validator, coerce_uuid
@@ -147,6 +148,50 @@ SEVERITY_ORDER = ("low", "medium", "high", "critical")
 # --------------------------------------------------------------------------- configuration
 
 
+SETTING_LIMITS: dict[str, tuple[float, float]] = {
+    "spatial_matching_radius_m": (1, 500),
+    "matching_time_window_days": (1, 365),
+    "hotspot_radius_m": (10, 1000),
+    "hotspot_time_window_days": (1, 365),
+    "hotspot_min_reporters": (1, 500),
+    "hotspot_min_cluster_reporters": (1, 200),
+    "road_segment_max_distance_m": (1, 500),
+}
+
+DEFAULT_SAMPLE_TICKETS: list[dict[str, Any]] = [
+    {
+        "label": "Deep pothole on arterial near school",
+        "damage_type": "D40",
+        "severity_claim": "high",
+        "unique_reports": 6,
+        "pending_days": 5,
+        "road_class": "arterial",
+        "near_school_hospital": True,
+        "traffic_exposure": 5,
+    },
+    {
+        "label": "Alligator crack on collector road",
+        "damage_type": "D20",
+        "severity_claim": "medium",
+        "unique_reports": 3,
+        "pending_days": 12,
+        "road_class": "collector",
+        "near_school_hospital": False,
+        "traffic_exposure": 3,
+    },
+    {
+        "label": "Longitudinal crack on local street",
+        "damage_type": "D00",
+        "severity_claim": "low",
+        "unique_reports": 1,
+        "pending_days": 2,
+        "road_class": "local",
+        "near_school_hospital": False,
+        "traffic_exposure": 1,
+    },
+]
+
+
 def _default_factor(key: str) -> dict[str, Any]:
     return next(item for item in DEFAULT_SCORING_FACTORS if item["factor_key"] == key)
 
@@ -159,9 +204,18 @@ def merge_settings(raw: dict | None) -> dict[str, Any]:
                 raise ValidationError(f"Unknown setting '{key}'.", details=[{"field": f"settings.{key}", "message": "Unsupported setting."}])
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValidationError(f"Setting '{key}' must be a number.", details=[{"field": f"settings.{key}", "message": "Must be a number."}])
-            if value <= 0:
-                raise ValidationError(f"Setting '{key}' must be greater than zero.", details=[{"field": f"settings.{key}", "message": "Must be greater than zero."}])
+            min_v, max_v = SETTING_LIMITS.get(key, (0.001, 10000))
+            if value < min_v or value > max_v:
+                raise ValidationError(
+                    f"Setting '{key}' must be between {min_v:g} and {max_v:g}.",
+                    details=[{"field": f"settings.{key}", "message": f"Must be between {min_v:g} and {max_v:g}."}],
+                )
             settings[key] = value
+    if settings["hotspot_min_cluster_reporters"] > settings["hotspot_min_reporters"]:
+        raise ValidationError(
+            "hotspot_min_cluster_reporters cannot exceed hotspot_min_reporters.",
+            details=[{"field": "settings.hotspot_min_cluster_reporters", "message": "Must be <= hotspot_min_reporters."}],
+        )
     return settings
 
 
@@ -234,6 +288,68 @@ def get_configuration(config_id) -> ScoringConfiguration:
     return config
 
 
+def _validate_factor_parameters(factor_key: str, parameters: dict) -> None:
+    if not isinstance(parameters, dict):
+        raise ValidationError(f"Parameters for '{factor_key}' must be a JSON object.")
+    if factor_key == "priority_thresholds":
+        critical = parameters.get("critical")
+        high = parameters.get("high")
+        medium = parameters.get("medium")
+        for label, value in (("critical", critical), ("high", high), ("medium", medium)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValidationError(
+                    f"Threshold '{label}' must be a number between 1 and 100.",
+                    details=[{"field": f"priority_thresholds.{label}", "message": "Must be a number (1-100)."}],
+                )
+            if value <= 0 or value > 100:
+                raise ValidationError(
+                    f"Threshold '{label}' must be between 1 and 100.",
+                    details=[{"field": f"priority_thresholds.{label}", "message": "Must be between 1 and 100."}],
+                )
+        if not (float(critical) > float(high) > float(medium)):
+            raise ValidationError(
+                "Priority thresholds must be ordered: critical > high > medium.",
+                details=[{"field": "priority_thresholds", "message": "Must satisfy critical > high > medium."}],
+            )
+    elif factor_key == "damage_severity":
+        cat_scores = parameters.get("category_scores")
+        if cat_scores is not None:
+            if not isinstance(cat_scores, dict):
+                raise ValidationError("category_scores must be an object.")
+            for code, val in cat_scores.items():
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0 or val > 100:
+                    raise ValidationError(
+                        f"Damage category score for '{code}' must be between 0 and 100.",
+                        details=[{"field": f"damage_severity.category_scores.{code}", "message": "Must be 0-100."}],
+                    )
+        multipliers = parameters.get("extent_multipliers")
+        if multipliers is not None:
+            if not isinstance(multipliers, dict):
+                raise ValidationError("extent_multipliers must be an object.")
+            for ext, val in multipliers.items():
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0 or val > 3.0:
+                    raise ValidationError(
+                        f"Extent multiplier for '{ext}' must be between 0 and 3.0.",
+                        details=[{"field": f"damage_severity.extent_multipliers.{ext}", "message": "Must be (0, 3.0]."}],
+                    )
+        crit_thresh = parameters.get("critical_score_threshold")
+        if crit_thresh is not None:
+            if isinstance(crit_thresh, bool) or not isinstance(crit_thresh, (int, float)) or crit_thresh <= 0 or crit_thresh > 100:
+                raise ValidationError("critical_score_threshold must be between 1 and 100.")
+    elif factor_key == "unique_reports":
+        sat = parameters.get("saturation_reports")
+        if sat is not None and (isinstance(sat, bool) or not isinstance(sat, (int, float)) or sat < 1 or sat > 500):
+            raise ValidationError("saturation_reports must be between 1 and 500.")
+    elif factor_key == "pending_duration":
+        sat = parameters.get("saturation_days")
+        if sat is not None and (isinstance(sat, bool) or not isinstance(sat, (int, float)) or sat < 1 or sat > 365):
+            raise ValidationError("saturation_days must be between 1 and 365.")
+    elif factor_key == "traffic_exposure":
+        scale = parameters.get("scale_max")
+        if scale is not None and (isinstance(scale, bool) or not isinstance(scale, (int, float)) or scale < 1 or scale > 100):
+            raise ValidationError("scale_max must be between 1 and 100.")
+
+
 def _validate_factor(raw, index: int) -> dict:
     if not isinstance(raw, dict):
         raise ValidationError(f"Factor at position {index} must be an object.")
@@ -244,6 +360,7 @@ def _validate_factor(raw, index: int) -> dict:
     parameters = validator.dict_field("parameters", default={})
     description = validator.string("description", max_len=255)
     validator.validate()
+    _validate_factor_parameters(factor_key, parameters or {})
     return {
         "factor_key": factor_key,
         "label": label,
@@ -315,6 +432,19 @@ def create_configuration(payload: dict, *, created_by: uuid.UUID | None = None) 
     factors = sorted(factors, key=lambda item: factor_sort_key(item["factor_key"]))
     settings = merge_settings(payload.get("settings") if isinstance(payload.get("settings"), dict) else None)
 
+    previous = get_active_configuration()
+    previous_snapshot = (
+        {
+            "id": str(previous.id),
+            "name": previous.name,
+            "version": previous.version,
+            "weights": {f.factor_key: float(f.weight) for f in previous.factors if f.factor_key in WEIGHTED_FACTOR_KEYS},
+            "settings": merge_settings(previous.settings),
+        }
+        if previous is not None
+        else None
+    )
+
     version = _next_version(name)
     if activate:
         db.session.execute(update(ScoringConfiguration).where(ScoringConfiguration.is_active.is_(True)).values(is_active=False))
@@ -332,19 +462,49 @@ def create_configuration(payload: dict, *, created_by: uuid.UUID | None = None) 
     for factor in factors:
         _apply_factor_payload(config, factor)
     db.session.add(config)
+    db.session.flush()
+    audit_service.log(
+        "scoring.create",
+        entity_type="scoring_configuration",
+        entity_id=str(config.id),
+        actor_id=created_by,
+        details={
+            "name": name,
+            "version": version,
+            "activated": activate,
+            "old_values": previous_snapshot,
+            "new_values": {
+                "weights": {f["factor_key"]: f["weight"] for f in factors if f["factor_key"] in WEIGHTED_FACTOR_KEYS},
+                "settings": settings,
+            },
+        },
+    )
     db.session.commit()
     return get_configuration(config.id)
 
 
-def activate_configuration(config_id: str) -> ScoringConfiguration:
+def activate_configuration(config_id: str, *, actor_id: uuid.UUID | None = None) -> ScoringConfiguration:
     config = get_configuration(config_id)
     if config.is_active:
         return config
+    previous = get_active_configuration()
     db.session.execute(update(ScoringConfiguration).where(ScoringConfiguration.is_active.is_(True)).values(is_active=False))
     db.session.flush()
     config.is_active = True
     config.effective_from = utcnow()
     config.effective_to = None
+    audit_service.log(
+        "scoring.activate",
+        entity_type="scoring_configuration",
+        entity_id=str(config.id),
+        actor_id=actor_id,
+        details={
+            "old_version": previous.version if previous else None,
+            "old_id": str(previous.id) if previous else None,
+            "new_version": config.version,
+            "new_name": config.name,
+        },
+    )
     db.session.commit()
     return get_configuration(config_id)
 
@@ -362,7 +522,13 @@ def update_factor(factor_id, payload: dict, *, created_by: uuid.UUID | None = No
     publish = bool(validator.boolean("activate", default=True))
     validator.validate()
 
+    old_entry = {
+        "weight": float(factor.weight),
+        "parameters": dict(factor.parameters or {}),
+        "label": factor.label,
+    }
     factors: list[dict] = []
+    new_entry: dict | None = None
     for item in source.factors:
         entry = {
             "factor_key": item.factor_key,
@@ -375,9 +541,11 @@ def update_factor(factor_id, payload: dict, *, created_by: uuid.UUID | None = No
             if weight is not None:
                 entry["weight"] = float(weight)
             if parameters is not None:
+                _validate_factor_parameters(item.factor_key, parameters)
                 entry["parameters"] = parameters
             if label is not None:
                 entry["label"] = label
+            new_entry = {"weight": entry["weight"], "parameters": entry["parameters"], "label": entry["label"]}
         factors.append(entry)
     validate_weight_total(factors)
     factors = sorted(factors, key=lambda item: factor_sort_key(item["factor_key"]))
@@ -398,6 +566,20 @@ def update_factor(factor_id, payload: dict, *, created_by: uuid.UUID | None = No
     for entry in factors:
         _apply_factor_payload(config, entry)
     db.session.add(config)
+    db.session.flush()
+    audit_service.log(
+        "scoring.update_factor",
+        entity_type="scoring_configuration",
+        entity_id=str(config.id),
+        actor_id=created_by,
+        details={
+            "factor_key": factor.factor_key,
+            "old_version": source.version,
+            "new_version": version,
+            "old_values": old_entry,
+            "new_values": new_entry,
+        },
+    )
     db.session.commit()
     created = get_configuration(config.id)
     return next(item for item in created.factors if item.factor_key == factor.factor_key)
@@ -740,8 +922,157 @@ def apply_score_to_ticket(
     return result
 
 
+def _transient_config(raw_factors: list[dict] | None, raw_settings: dict | None) -> ScoringConfiguration:
+    """Build an unsaved ScoringConfiguration for live previews without mutating DB state."""
+    if raw_factors is not None:
+        validated = [_validate_factor(item, index) for index, item in enumerate(raw_factors)]
+        keys = [item["factor_key"] for item in validated]
+        if len(keys) != len(set(keys)):
+            raise ValidationError("Each factor_key may only appear once.")
+        validate_weight_total(validated)
+        factor_dicts = validated
+    else:
+        active = ensure_default_configuration()
+        factor_dicts = [
+            {
+                "factor_key": f.factor_key,
+                "label": f.label,
+                "weight": float(f.weight),
+                "parameters": dict(f.parameters or {}),
+                "description": f.description,
+            }
+            for f in active.factors
+        ]
+    settings = merge_settings(raw_settings)
+    temp = ScoringConfiguration(
+        id=uuid.uuid4(),
+        name="Draft preview",
+        version=0,
+        is_active=False,
+        settings=settings,
+    )
+    for item in factor_dicts:
+        temp.factors.append(
+            ScoringFactor(
+                factor_key=item["factor_key"],
+                label=item.get("label") or _default_factor(item["factor_key"])["label"],
+                weight=Decimal(str(item["weight"])),
+                parameters=item["parameters"],
+                description=item.get("description") or "",
+            )
+        )
+    return temp
+
+
+def preview_scores(payload: dict) -> dict:
+    """Score sample tickets against a draft or active configuration without saving."""
+    raw_factors = payload.get("factors")
+    raw_settings = payload.get("settings")
+    if raw_factors is not None or raw_settings is not None:
+        config = _transient_config(raw_factors, raw_settings)
+    else:
+        config = ensure_default_configuration()
+    samples = payload.get("samples") if isinstance(payload.get("samples"), list) and payload.get("samples") else DEFAULT_SAMPLE_TICKETS
+    now = utcnow()
+    results = []
+    for idx, sample in enumerate(samples[:10]):
+        if not isinstance(sample, dict):
+            continue
+        pending_days = float(sample.get("pending_days", 1) or 0)
+        pending_since = datetime.fromtimestamp(now.timestamp() - max(pending_days, 0) * 86400, tz=timezone.utc)
+        calc = calculate_priority(
+            damage_type=str(sample.get("damage_type") or "unknown"),
+            severity_claim=sample.get("severity_claim"),
+            unique_reports=int(sample.get("unique_reports", 1) or 0),
+            pending_since=pending_since,
+            road_class=sample.get("road_class"),
+            near_school_hospital=sample.get("near_school_hospital"),
+            traffic_exposure=sample.get("traffic_exposure"),
+            config=config,
+            now=now,
+        )
+        results.append(
+            {
+                "label": sample.get("label") or f"Sample ticket {idx + 1}",
+                "damage_type": str(sample.get("damage_type") or "unknown"),
+                "severity_claim": sample.get("severity_claim"),
+                "unique_reports": int(sample.get("unique_reports", 1) or 0),
+                "pending_days": pending_days,
+                "score": calc["score"],
+                "priority": calc["priority"].value,
+                "damage_severity_score": calc["damage_severity"]["score"],
+                "escalated": calc["escalated"],
+                "thresholds": calc["thresholds"],
+            }
+        )
+    return {"configuration_version": config.version, "samples": results}
+
+
+def preview_recalculation(*, config: ScoringConfiguration | None = None, jurisdiction_id=None) -> dict:
+    """Preview priority score changes on open tickets without modifying any rows."""
+    config = config or ensure_default_configuration()
+    conditions = [DamageTicket.deleted_at.is_(None), DamageTicket.status.in_(ACTIVE_TICKET_STATUSES)]
+    if jurisdiction_id:
+        conditions.append(DamageTicket.jurisdiction_id == coerce_uuid(jurisdiction_id, "jurisdiction_id"))
+    tickets = db.session.scalars(
+        select(DamageTicket)
+        .options(
+            selectinload(DamageTicket.report_links).selectinload(TicketReport.report),
+            selectinload(DamageTicket.road_segment),
+        )
+        .where(*conditions)
+        .order_by(DamageTicket.priority_score.desc().nullslast(), DamageTicket.created_at.desc())
+    ).all()
+    items = []
+    changed_count = 0
+    for ticket in tickets:
+        reports = _ticket_reports(ticket)
+        claim = (ticket.verified_severity.value if ticket.verified_severity else None) or highest_severity(
+            [r.severity_claim.value if r.severity_claim else None for r in reports]
+        )
+        segment = ticket.road_segment
+        calc = calculate_priority(
+            damage_type=ticket.damage_type.value if ticket.damage_type else "unknown",
+            severity_claim=claim,
+            unique_reports=len(unique_reporter_ids(ticket)) or (ticket.report_count or 1),
+            pending_since=ticket.first_reported_at or ticket.created_at,
+            road_class=segment.road_class if segment is not None else None,
+            near_school_hospital=segment.near_school_hospital if segment is not None else None,
+            traffic_exposure=float(segment.traffic_exposure) if (segment is not None and segment.traffic_exposure is not None) else None,
+            config=config,
+        )
+        prev_score = float(ticket.priority_score) if ticket.priority_score is not None else None
+        new_score = float(calc["score"])
+        prev_priority = ticket.priority.value if ticket.priority else None
+        new_priority = calc["priority"].value
+        delta = round(new_score - prev_score, 2) if prev_score is not None else None
+        if prev_score != new_score or prev_priority != new_priority:
+            changed_count += 1
+        items.append(
+            {
+                "ticket_id": str(ticket.id),
+                "ticket_number": ticket.ticket_number,
+                "title": ticket.title,
+                "status": ticket.status.value,
+                "previous_score": prev_score,
+                "new_score": new_score,
+                "delta": delta,
+                "previous_priority": prev_priority,
+                "new_priority": new_priority,
+            }
+        )
+    return {
+        "configuration_id": str(config.id),
+        "configuration_name": config.name,
+        "configuration_version": config.version,
+        "affected_count": len(items),
+        "changed_count": changed_count,
+        "tickets": items,
+    }
+
+
 def recalculate_open_tickets(*, trigger: str = "recalculation", config: ScoringConfiguration | None = None,
-                             jurisdiction_id=None) -> dict:
+                             jurisdiction_id=None, actor_id: uuid.UUID | None = None) -> dict:
     """Recalculate scores for open tickets after a configuration change. Idempotent."""
     config = config or ensure_default_configuration()
     conditions = [DamageTicket.deleted_at.is_(None), DamageTicket.status.in_(ACTIVE_TICKET_STATUSES)]
@@ -762,6 +1093,18 @@ def recalculate_open_tickets(*, trigger: str = "recalculation", config: ScoringC
     if updated:
         db.session.flush()
         refresh_road_segments_for_tickets(tickets)
+    audit_service.log(
+        "scoring.recalculate",
+        entity_type="scoring_configuration",
+        entity_id=str(config.id),
+        actor_id=actor_id,
+        details={
+            "configuration_version": config.version,
+            "recalculated": updated,
+            "trigger": trigger,
+            "jurisdiction_id": str(jurisdiction_id) if jurisdiction_id else None,
+        },
+    )
     db.session.commit()
     return {
         "recalculated": updated,

@@ -155,6 +155,20 @@ def update_user(actor: User, user_id, payload: dict) -> User:
         if is_active is False:
             raise ValidationError("You cannot deactivate your own account.")
 
+    # Prevent privilege escalation by restricted administrators.
+    if actor.permissions is not None:
+        actor_perms = set(actor.permissions)
+        if new_role == UserRole.ADMIN and target.role != UserRole.ADMIN:
+            raise AuthorizationError("Only full administrators can promote accounts to administrator.")
+        if permissions_present:
+            if permissions is None:
+                raise AuthorizationError("Only full administrators can grant unrestricted admin permissions.")
+            disallowed = set(permissions) - actor_perms
+            if disallowed:
+                raise AuthorizationError(
+                    f"You cannot grant permissions you do not hold: {', '.join(sorted(disallowed))}."
+                )
+
     effective_jurisdiction = target.jurisdiction_id
     if "jurisdiction_id" in payload:
         effective_jurisdiction = jurisdiction_id

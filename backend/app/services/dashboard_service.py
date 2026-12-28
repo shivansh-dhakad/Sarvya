@@ -15,6 +15,9 @@ from app.models import (
     DamageType,
     Hotspot,
     HotspotStatus,
+    InferenceJob,
+    InferenceJobStatus,
+    InferencePrediction,
     Jurisdiction,
     Report,
     ReportStatus,
@@ -26,7 +29,8 @@ from app.models import (
     User,
     UserRole,
 )
-from app.services import notification_service, road_segment_service
+from app.services import notification_service, road_segment_service, scoring_service
+from app.services.inference.health import inference_health_detail, inference_health_summary
 from app.services.report_service import serialize_report
 from app.services.ticket_rules import is_overdue_ticket
 from app.services.ticket_service import _date_bound, serialize_ticket
@@ -495,23 +499,125 @@ def admin_dashboard() -> dict:
         select(AuditLog).options(selectinload(AuditLog.actor)).order_by(AuditLog.created_at.desc()).limit(8)
     ).all()
 
+    active_jurisdictions = _count(
+        select(func.count(Jurisdiction.id)).where(Jurisdiction.deleted_at.is_(None), Jurisdiction.is_active.is_(True))
+    )
+    failed_inference_jobs = _count(
+        select(func.count(InferenceJob.id)).where(InferenceJob.status == InferenceJobStatus.FAILED)
+    )
+    health_summary = inference_health_summary()
+    active_config = scoring_service.get_active_configuration()
+
     return {
         "summary": {
             "total_users": sum(users_by_role.values()),
+            "total_citizens": users_by_role.get("citizen", 0),
+            "total_authority_users": users_by_role.get("authority", 0),
+            "total_admins": users_by_role.get("admin", 0),
             "total_reports": sum(reports_by_status.values()),
             "total_tickets": sum(tickets_by_status.values()),
             "total_jurisdictions": _count(
                 select(func.count(Jurisdiction.id)).where(Jurisdiction.deleted_at.is_(None))
             ),
+            "active_jurisdictions": active_jurisdictions,
             "total_road_segments": _count(
                 select(func.count(RoadSegment.id)).where(RoadSegment.deleted_at.is_(None))
             ),
             "active_hotspots": _count(
                 select(func.count(Hotspot.id)).where(Hotspot.deleted_at.is_(None), Hotspot.status == HotspotStatus.ACTIVE)
             ),
+            "failed_inference_jobs": failed_inference_jobs,
+            "system_health_status": health_summary["status"],
+            "current_scoring_version": active_config.version if active_config else None,
+            "current_scoring_name": active_config.name if active_config else None,
         },
+        "system_health": health_summary,
         "users_by_role": users_by_role,
         "tickets_by_status": tickets_by_status,
         "reports_by_status": reports_by_status,
         "recent_audit": [entry.to_dict() for entry in recent_audit],
+    }
+
+
+def admin_monitoring() -> dict:
+    """Model and inference pipeline monitoring for administrators."""
+    health = inference_health_detail()
+    job_counts = health.get("jobs", {})
+
+    total_predictions = _count(select(func.count(InferencePrediction.id)))
+    manual_review_count = _count(
+        select(func.count(InferencePrediction.id)).where(InferencePrediction.requires_manual_review.is_(True))
+    )
+    avg_latency = db.session.scalar(
+        select(func.avg(InferencePrediction.inference_duration_ms)).where(
+            InferencePrediction.inference_duration_ms.is_not(None)
+        )
+    )
+
+    predictions = list(
+        db.session.scalars(
+            select(InferencePrediction)
+            .order_by(InferencePrediction.created_at.desc())
+            .limit(500)
+        ).all()
+    )
+    class_distribution: dict[str, int] = {}
+    decision_distribution: dict[str, int] = {}
+    observed_versions: set[str] = set()
+    for pred in predictions:
+        decision = pred.decision.value if pred.decision else "unknown"
+        decision_distribution[decision] = decision_distribution.get(decision, 0) + 1
+        cats = pred.damage_categories or []
+        if not cats and pred.detected_damage_type:
+            cats = [pred.detected_damage_type]
+        for cat in cats:
+            class_distribution[str(cat)] = class_distribution.get(str(cat), 0) + 1
+        if isinstance(pred.model_versions, dict):
+            for k, v in pred.model_versions.items():
+                if v:
+                    observed_versions.add(f"{k}: {v}")
+
+    failed_jobs = list(
+        db.session.scalars(
+            select(InferenceJob)
+            .where(InferenceJob.status == InferenceJobStatus.FAILED)
+            .order_by(InferenceJob.updated_at.desc())
+            .limit(15)
+        ).all()
+    )
+
+    queue_depth = int(job_counts.get("pending", 0)) + int(job_counts.get("queued", 0)) + int(job_counts.get("running", 0))
+    manual_review_rate = round((manual_review_count / total_predictions) * 100, 1) if total_predictions > 0 else 0.0
+
+    return {
+        "health": health,
+        "metrics": {
+            "inference_request_count": int(job_counts.get("total", 0)),
+            "completed_jobs": int(job_counts.get("succeeded", 0)),
+            "failed_jobs": int(job_counts.get("failed", 0)),
+            "queue_depth": queue_depth,
+            "total_predictions": total_predictions,
+            "manual_review_count": manual_review_count,
+            "manual_review_rate": manual_review_rate,
+            "avg_latency_ms": round(float(avg_latency), 2) if avg_latency is not None else None,
+        },
+        "model_versions": {
+            "configured": {
+                "main_weights": health.get("engine", {}).get("main_weights"),
+                "secondary_weights": health.get("engine", {}).get("secondary_weights"),
+                "device": health.get("engine", {}).get("configured_device"),
+            },
+            "observed": sorted(observed_versions),
+        },
+        "class_distribution": class_distribution,
+        "decision_distribution": decision_distribution,
+        "recent_failed_jobs": [job.to_dict() for job in failed_jobs],
+        "evaluation_metrics": {
+            "available": False,
+            "note": (
+                "No verified offline evaluation dataset (precision, recall, mAP) has been loaded yet. "
+                "Model accuracy is never calculated from unverified citizen submissions."
+            ),
+            "runs": [],
+        },
     }

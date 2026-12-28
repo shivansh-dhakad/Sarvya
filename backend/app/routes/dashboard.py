@@ -48,3 +48,10 @@ def authority_map():
 @require_roles("admin")
 def admin_dashboard():
     return success_response(dashboard_service.admin_dashboard())
+
+
+@bp.get("/admin/monitoring")
+@authenticate
+@require_roles("admin")
+def admin_monitoring():
+    return success_response(dashboard_service.admin_monitoring())

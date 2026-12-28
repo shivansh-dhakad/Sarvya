@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, g, request
 
 from app.middleware.auth import authenticate
+from app.middleware.rate_limit import rate_limit
 from app.middleware.rbac import require_permission, require_roles
 from app.services import user_service
 from app.utils.http import json_body
@@ -49,6 +50,7 @@ def list_users():
 @bp.post("")
 @authenticate
 @require_permission("users.manage")
+@rate_limit("users_write", max_requests=20)
 def create_user():
     user = user_service.create_staff(json_body())
     return created_response(user.to_dict(), message="Staff account created.")
@@ -64,6 +66,7 @@ def get_user(user_id):
 @bp.patch("/<uuid:user_id>")
 @authenticate
 @require_permission("users.manage")
+@rate_limit("users_write", max_requests=30)
 def update_user(user_id):
     user = user_service.update_user(g.current_user, user_id, json_body())
     return success_response(user.to_dict(), message="User updated.")
@@ -72,6 +75,7 @@ def update_user(user_id):
 @bp.delete("/<uuid:user_id>")
 @authenticate
 @require_permission("users.manage")
+@rate_limit("users_write", max_requests=20)
 def deactivate_user(user_id):
     user = user_service.deactivate_user(g.current_user, user_id)
     return success_response({"id": str(user.id), "deactivated": True}, message="User deactivated.")
