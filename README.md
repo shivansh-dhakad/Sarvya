@@ -1,6 +1,6 @@
-# Sarvya — Road Infrastructure Intelligence and Maintenance Platform (Phase 1)
+# Sarvya — Road Infrastructure Intelligence and Maintenance Platform 
 
-Pavexa lets citizens report road damage, lets authorities manage the resulting maintenance work, and lets administrators configure the platform. Phase 1 covers the data model, authentication, role-based access control, both applications and documentation. **No ML inference is included in Phase 1.**
+Sarvya lets citizens report road damage, lets authorities manage the resulting maintenance work, and lets administrators configure the platform. It covers the data model, authentication, role-based access control, asynchronous YOLO26s ensemble inference, the citizen and authority portals, and documentation. 
 
 ## Repository layout
 
@@ -20,12 +20,16 @@ Pavexa lets citizens report road damage, lets authorities manage the resulting m
 │   ├── src/                 Pages, layouts, components, contexts, hooks, services, types
 │   ├── .env.example         Frontend environment template
 │   └── package.json
-└── docs/
-    ├── ARCHITECTURE.md          System design, auth flows, RBAC, scoping, scoring
-    ├── DATABASE.md              ER diagram, all 16 tables, relationships, constraints
-    ├── API.md                   Conventions and endpoint reference
-    ├── ML_MODEL_INSPECTION.md   Findings about the existing model weights (read-only)
-    └── PHASE1_COMPLETION_REPORT.md  What was built, how it was checked, open items
+├── docs/
+│   ├── ARCHITECTURE.md          System design, auth flows, RBAC, scoping, scoring
+│   ├── DATABASE.md              ER diagram, all 16 tables, relationships, constraints
+│   ├── API.md                   Conventions and endpoint reference
+│   ├── AUTHORITY_PORTAL.md      Redesigned authority portal pages and visual system
+│   ├── CITIZEN_PORTAL.md        Citizen-facing portal capabilities (Phase 3)
+│   ├── INFERENCE.md             Async YOLO26s ensemble inference service (Phase 2)
+│   ├── ML_MODEL_INSPECTION.md   Findings about the existing model weights (read-only)
+│   ├── PHASE1_COMPLETION_REPORT.md  What was built, how it was checked, open items
+│   └── PHASE2_COMPLETION_REPORT.md  Phase 2 inference completion report
 ```
 
 ## Roles
@@ -185,6 +189,8 @@ npm run build
 - [Architecture](docs/ARCHITECTURE.md)
 - [Database and relationships](docs/DATABASE.md)
 - [API reference](docs/API.md)
+- [Authority portal](docs/AUTHORITY_PORTAL.md)
+- [Citizen portal](docs/CITIZEN_PORTAL.md)
 - [ML model inspection](docs/ML_MODEL_INSPECTION.md)
 - [Inference service and worker (Phase 2)](docs/INFERENCE.md)
 - [Phase 1 completion report](docs/PHASE1_COMPLETION_REPORT.md)
