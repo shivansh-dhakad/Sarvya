@@ -5,8 +5,11 @@ import type {
   Hotspot,
   HotspotDetectionResult,
   Paged,
+  RecalculationPreviewResult,
   RepairTeam,
   RoadSegment,
+  ScoringSampleInput,
+  ScoringPreviewResult,
   TicketSummary,
   ScoringConfiguration,
   ScoringFactor,
@@ -75,8 +78,37 @@ export const scoringService = {
   async active(): Promise<ScoringConfiguration> {
     return unwrap(api.get<ApiEnvelope<ScoringConfiguration>>("/scoring/configurations/active"));
   },
-  async create(input: { name: string; description?: string; activate?: boolean }): Promise<ScoringConfiguration> {
+  async create(input: {
+    name: string;
+    description?: string;
+    activate?: boolean;
+    factors?: { factor_key: string; label?: string; weight: number; parameters: Record<string, unknown>; description?: string }[];
+    settings?: Record<string, number>;
+  }): Promise<ScoringConfiguration> {
     return unwrap(api.post<ApiEnvelope<ScoringConfiguration>>("/scoring/configurations", input));
+  },
+  async preview(payload: {
+    factors?: { factor_key: string; label?: string; weight: number; parameters: Record<string, unknown> }[];
+    settings?: Record<string, number>;
+    samples?: ScoringSampleInput[];
+  }): Promise<ScoringPreviewResult> {
+    return unwrap(api.post<ApiEnvelope<ScoringPreviewResult>>("/scoring/preview", payload));
+  },
+  async previewRecalculate(configId: string, jurisdictionId?: string): Promise<RecalculationPreviewResult> {
+    return unwrap(
+      api.post<ApiEnvelope<RecalculationPreviewResult>>(
+        `/scoring/configurations/${configId}/recalculate/preview`,
+        jurisdictionId ? { jurisdiction_id: jurisdictionId } : {},
+      ),
+    );
+  },
+  async recalculate(configId: string, jurisdictionId?: string): Promise<{ recalculated: number; configuration_version: number }> {
+    return unwrap(
+      api.post<ApiEnvelope<{ recalculated: number; configuration_version: number }>>(
+        `/scoring/configurations/${configId}/recalculate`,
+        jurisdictionId ? { jurisdiction_id: jurisdictionId } : {},
+      ),
+    );
   },
   async activate(id: string): Promise<ScoringConfiguration> {
     return unwrap(api.post<ApiEnvelope<ScoringConfiguration>>(`/scoring/configurations/${id}/activate`));
@@ -146,8 +178,22 @@ export const teamsService = {
 };
 
 export const roadSegmentsService = {
-  async list(jurisdictionId?: string): Promise<RoadSegment[]> {
-    const query = jurisdictionId ? `?jurisdiction_id=${jurisdictionId}` : "";
+  async list(jurisdictionId?: string, includeInactive = false): Promise<RoadSegment[]> {
+    const query = buildQuery({ jurisdiction_id: jurisdictionId, include_inactive: includeInactive ? "true" : undefined });
     return unwrap(api.get<ApiEnvelope<RoadSegment[]>>(`/road-segments${query}`));
+  },
+  async create(input: {
+    name: string;
+    road_code?: string;
+    road_class?: string;
+    jurisdiction_id: string;
+    traffic_exposure?: number | null;
+    near_school_hospital?: boolean | null;
+    length_m?: number | null;
+  }): Promise<RoadSegment> {
+    return unwrap(api.post<ApiEnvelope<RoadSegment>>("/road-segments", input));
+  },
+  async update(id: string, payload: Record<string, unknown>): Promise<RoadSegment> {
+    return unwrap(api.patch<ApiEnvelope<RoadSegment>>(`/road-segments/${id}`, payload));
   },
 };

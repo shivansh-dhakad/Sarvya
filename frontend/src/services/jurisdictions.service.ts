@@ -7,6 +7,7 @@ export interface JurisdictionInput {
   description?: string;
   center_latitude?: number | null;
   center_longitude?: number | null;
+  boundary?: unknown;
   is_active?: boolean;
 }
 

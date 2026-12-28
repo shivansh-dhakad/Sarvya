@@ -1,24 +1,19 @@
 import { useState, type FormEvent } from "react";
-import { PlusIcon, SearchIcon, UsersIcon } from "../../components/Icons";
+import { UsersIcon } from "../../components/Icons";
 import { RoleBadge } from "../../components/DomainBadges";
 import { Alert } from "../../components/ui/Alert";
-import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { Input, Select } from "../../components/ui/Input";
-import { EmptyState, PageHeader, Pagination } from "../../components/ui/Misc";
+import { EmptyState, Pagination } from "../../components/ui/Misc";
 import { InlineLoader } from "../../components/ui/Spinner";
-import { TBody, TD, TH, THead, TR, Table } from "../../components/ui/Table";
 import { useApi } from "../../hooks/useApi";
 import { useAuth } from "../../hooks/useAuth";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useToast } from "../../hooks/useToast";
 import { getApiErrorMessage } from "../../services/api";
-import { usersService, type CreateStaffInput } from "../../services/admin.service";
+import { auditService, teamsService, usersService, type CreateStaffInput } from "../../services/admin.service";
 import { jurisdictionsService } from "../../services/jurisdictions.service";
 import { ADMIN_PERMISSIONS, ROLE_LABELS } from "../../utils/constants";
 import { formatDateTime } from "../../utils/format";
-import type { User, UserRole } from "../../types";
+import type { RepairTeam, User, UserRole } from "../../types";
 
 interface UserFormState {
   full_name: string;
@@ -44,10 +39,14 @@ const emptyCreateForm: UserFormState = {
   is_active: true,
 };
 
+const pillInput =
+  "w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20";
+
 export function UsersPage() {
   const { user: currentUser } = useAuth();
   const { success, error: toastError } = useToast();
 
+  const [tab, setTab] = useState<"users" | "teams">("users");
   const jurisdictions = useApi(() => jurisdictionsService.list(true), []);
   const [roleFilter, setRoleFilter] = useState("");
   const [searchInput, setSearchInput] = useState("");
@@ -58,6 +57,7 @@ export function UsersPage() {
     () => usersService.list({ page, per_page: 10, role: roleFilter || undefined, search: search || undefined }),
     [page, roleFilter, search],
   );
+  const teams = useApi(() => teamsService.list({ include_inactive: true }), []);
 
   const [showCreate, setShowCreate] = useState(false);
   const [createForm, setCreateForm] = useState<UserFormState>(emptyCreateForm);
@@ -68,6 +68,14 @@ export function UsersPage() {
   const [editForm, setEditForm] = useState<UserFormState>(emptyCreateForm);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+
+  const [activityUser, setActivityUser] = useState<User | null>(null);
+  const activityLogs = useApi(
+    () => (activityUser ? auditService.list({ actor_id: activityUser.id, page: 1, per_page: 8 }) : Promise.resolve(null)),
+    [activityUser?.id],
+  );
+
+  const [teamBusy, setTeamBusy] = useState<string | null>(null);
 
   const permissionKeys = ADMIN_PERMISSIONS.map((item) => item.key);
   const jurisdictionOptions = jurisdictions.data ?? [];
@@ -116,7 +124,10 @@ export function UsersPage() {
       phone: target.phone ?? "",
       role: target.role === "admin" ? "admin" : "authority",
       jurisdiction_id: target.jurisdiction_id ?? "",
-      restrictPermissions: target.role === "admin" && Array.isArray(target.permissions) && target.permissions.length !== permissionKeys.length,
+      restrictPermissions:
+        target.role === "admin" &&
+        Array.isArray(target.permissions) &&
+        target.permissions.length !== permissionKeys.length,
       permissions: target.permissions ?? [],
       is_active: target.is_active,
     });
@@ -132,11 +143,11 @@ export function UsersPage() {
       role: editing.role === "citizen" ? "citizen" : editForm.role,
       is_active: editForm.is_active,
     };
-    if (editForm.role === "authority") {
+    if (editForm.role === "authority" && editing.role !== "citizen") {
       if (!editForm.jurisdiction_id) return setEditError("An authority account needs a jurisdiction.");
       payload.jurisdiction_id = editForm.jurisdiction_id;
     }
-    if (editForm.role === "admin") {
+    if (editForm.role === "admin" && editing.role !== "citizen") {
       payload.permissions = editForm.restrictPermissions ? editForm.permissions : null;
     }
     setSaving(true);
@@ -164,36 +175,51 @@ export function UsersPage() {
     }
   };
 
-  const togglePermission = (list: string[], key: string, checked: boolean) =>
-    checked ? Array.from(new Set([...list, key])) : list.filter((item) => item !== key);
+  const toggleTeam = async (team: RepairTeam) => {
+    setTeamBusy(team.id);
+    try {
+      await teamsService.update(team.id, { is_active: !team.is_active });
+      success(`${team.name} marked ${team.is_active ? "inactive" : "active"}.`);
+      teams.reload();
+    } catch (err) {
+      toastError(getApiErrorMessage(err));
+    } finally {
+      setTeamBusy(null);
+    }
+  };
+
+  const togglePermission = (perms: string[], key: string, checked: boolean) =>
+    checked ? Array.from(new Set([...perms, key])) : perms.filter((item) => item !== key);
 
   const renderPermissionPicker = (form: UserFormState, setForm: (next: UserFormState) => void) => (
-    <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-      <label className="flex items-start gap-2 text-sm font-medium text-slate-800">
+    <div className="space-y-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+      <label className="flex items-start gap-2 text-sm font-medium text-light-on-surface">
         <input
           type="checkbox"
-          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-500"
+          className="mt-0.5 rounded border-light-outline text-light-primary"
           checked={!form.restrictPermissions}
           onChange={(event) => setForm({ ...form, restrictPermissions: !event.target.checked })}
         />
         <span>
           Full administrator access
-          <span className="block text-xs font-normal text-slate-500">Includes every permission and future permissions.</span>
+          <span className="block text-xs font-normal text-light-on-surface-variant">Includes every permission.</span>
         </span>
       </label>
       {form.restrictPermissions && (
-        <div className="grid gap-2 border-t border-slate-200 pt-2 sm:grid-cols-2">
+        <div className="grid gap-2 border-t border-light-outline-variant pt-2 sm:grid-cols-2">
           {ADMIN_PERMISSIONS.map((permission) => (
-            <label key={permission.key} className="flex items-start gap-2 text-sm text-slate-700">
+            <label key={permission.key} className="flex items-start gap-2 text-sm text-light-on-surface">
               <input
                 type="checkbox"
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-500"
+                className="mt-0.5 rounded border-light-outline text-light-primary"
                 checked={form.permissions.includes(permission.key)}
-                onChange={(event) => setForm({ ...form, permissions: togglePermission(form.permissions, permission.key, event.target.checked) })}
+                onChange={(event) =>
+                  setForm({ ...form, permissions: togglePermission(form.permissions, permission.key, event.target.checked) })
+                }
               />
               <span>
                 {permission.label}
-                <span className="block text-xs text-slate-500">{permission.description}</span>
+                <span className="block text-xs text-light-on-surface-variant">{permission.description}</span>
               </span>
             </label>
           ))}
@@ -203,230 +229,322 @@ export function UsersPage() {
   );
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow="Administration"
-        title="Users"
-        description="Create authority and administrator accounts, assign jurisdictions and control administrator permissions."
-        actions={
-          <Button variant={showCreate ? "secondary" : "primary"} onClick={() => setShowCreate((value) => !value)}>
-            <PlusIcon className="h-4 w-4" />
-            {showCreate ? "Close form" : "Add staff account"}
-          </Button>
-        }
-      />
+    <div className="flex flex-col gap-gutter-md">
+      {/* Dark-Teal Header Strip */}
+      <section className="flex flex-col gap-gutter-sm rounded-lg bg-light-primary p-gutter-md text-light-on-primary shadow-sm md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-0.5">
+          <span className="font-mono text-mono-sm uppercase text-light-on-primary-container">
+            ACCESS CONTROL · RBAC
+          </span>
+          <h1 className="font-headline text-headline-lg text-light-on-primary">Users &amp; repair teams</h1>
+          <p className="font-body text-body-md text-light-on-primary-container">
+            Create authority accounts, assign wards, manage roles, inspect user activity, and oversee repair crews.
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-full bg-light-primary-container p-1">
+            <button
+              type="button"
+              onClick={() => setTab("users")}
+              className={`rounded-full px-3 py-1 font-label text-label-sm ${
+                tab === "users" ? "bg-light-surface-container-lowest text-light-primary" : "text-light-on-primary"
+              }`}
+            >
+              Accounts
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("teams")}
+              className={`rounded-full px-3 py-1 font-label text-label-sm ${
+                tab === "teams" ? "bg-light-surface-container-lowest text-light-primary" : "text-light-on-primary"
+              }`}
+            >
+              Repair teams ({teams.data?.length ?? 0})
+            </button>
+          </div>
+          {tab === "users" && (
+            <button
+              type="button"
+              onClick={() => setShowCreate((value) => !value)}
+              className="rounded-full bg-warning-container px-4 py-1.5 font-label text-label-sm text-on-warning-container"
+            >
+              {showCreate ? "Close form" : "+ Add staff account"}
+            </button>
+          )}
+        </div>
+      </section>
 
-      {showCreate && (
-        <Card>
-          <CardHeader title="New staff account" description="Public registration creates citizens only. Staff accounts are created here." />
-          <CardBody>
-            <form onSubmit={createUser} className="space-y-4" noValidate>
-              {createError && <Alert tone="error">{createError}</Alert>}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Input label="Full name" value={createForm.full_name} onChange={(event) => setCreateForm({ ...createForm, full_name: event.target.value })} required />
-                <Input label="Email address" type="email" value={createForm.email} onChange={(event) => setCreateForm({ ...createForm, email: event.target.value })} required />
-                <Input
-                  label="Temporary password"
-                  type="password"
-                  autoComplete="new-password"
-                  hint="At least 8 characters with one letter and one number."
-                  value={createForm.password}
-                  onChange={(event) => setCreateForm({ ...createForm, password: event.target.value })}
-                  required
-                />
-                <Input label="Phone" value={createForm.phone} onChange={(event) => setCreateForm({ ...createForm, phone: event.target.value })} />
-                <Select
-                  label="Role"
-                  value={createForm.role}
-                  onChange={(event) => setCreateForm({ ...createForm, role: event.target.value as "authority" | "admin" })}
-                >
-                  <option value="authority">Authority</option>
-                  <option value="admin">Administrator</option>
-                </Select>
-                {createForm.role === "authority" && (
-                  <Select
-                    label="Jurisdiction"
-                    value={createForm.jurisdiction_id}
-                    onChange={(event) => setCreateForm({ ...createForm, jurisdiction_id: event.target.value })}
-                    required
-                  >
-                    <option value="">Select a jurisdiction</option>
-                    {jurisdictionOptions.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name} ({item.code})
-                      </option>
-                    ))}
-                  </Select>
-                )}
-              </div>
-              {createForm.role === "admin" && renderPermissionPicker(createForm, setCreateForm)}
-              <div className="flex flex-wrap gap-2">
-                <Button type="submit" loading={creating}>
-                  Create account
-                </Button>
-                <Button type="button" variant="secondary" onClick={() => setShowCreate(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </CardBody>
-        </Card>
-      )}
-
-      {editing && (
-        <Card>
-          <CardHeader title={`Edit ${editing.full_name}`} description={editing.email} />
-          <CardBody>
-            <form onSubmit={saveEdit} className="space-y-4" noValidate>
-              {editError && <Alert tone="error">{editError}</Alert>}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Input label="Full name" value={editForm.full_name} onChange={(event) => setEditForm({ ...editForm, full_name: event.target.value })} required />
-                <Input label="Phone" value={editForm.phone} onChange={(event) => setEditForm({ ...editForm, phone: event.target.value })} />
-                {editing.role !== "citizen" && (
-                  <Select
-                    label="Role"
-                    value={editForm.role}
-                    onChange={(event) => setEditForm({ ...editForm, role: event.target.value as "authority" | "admin" })}
-                  >
+      {tab === "users" ? (
+        <>
+          {showCreate && (
+            <section className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+              <h2 className="mb-3 border-b border-light-outline-variant pb-2 font-headline text-title-md text-light-on-surface">
+                New staff account
+              </h2>
+              <form onSubmit={createUser} className="space-y-3" noValidate>
+                {createError && <Alert tone="error">{createError}</Alert>}
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <input className={pillInput} placeholder="Full name *" value={createForm.full_name} onChange={(e) => setCreateForm({ ...createForm, full_name: e.target.value })} required />
+                  <input className={pillInput} type="email" placeholder="Email address *" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} required />
+                  <input className={pillInput} type="password" placeholder="Temporary password *" value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} required />
+                  <input className={pillInput} placeholder="Phone (optional)" value={createForm.phone} onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })} />
+                  <select className={pillInput} value={createForm.role} onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as "authority" | "admin" })}>
                     <option value="authority">Authority</option>
                     <option value="admin">Administrator</option>
-                  </Select>
-                )}
-                {editForm.role === "authority" && editing.role !== "citizen" && (
-                  <Select
-                    label="Jurisdiction"
-                    value={editForm.jurisdiction_id}
-                    onChange={(event) => setEditForm({ ...editForm, jurisdiction_id: event.target.value })}
-                    required
-                  >
-                    <option value="">Select a jurisdiction</option>
-                    {jurisdictionOptions.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name} ({item.code})
-                      </option>
+                  </select>
+                  {createForm.role === "authority" && (
+                    <select className={pillInput} value={createForm.jurisdiction_id} onChange={(e) => setCreateForm({ ...createForm, jurisdiction_id: e.target.value })} required>
+                      <option value="">Select jurisdiction *</option>
+                      {jurisdictionOptions.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name} ({item.code})</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                {createForm.role === "admin" && renderPermissionPicker(createForm, setCreateForm)}
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowCreate(false)} className="rounded-full border border-light-outline-variant px-4 py-1.5 font-label text-label-sm">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={creating} className="rounded-full bg-light-primary px-5 py-1.5 font-label text-label-sm text-light-on-primary">
+                    {creating ? "Creating…" : "Create account"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {editing && (
+            <section className="rounded-lg border border-light-primary bg-light-surface-container-lowest p-gutter-md shadow-sm">
+              <div className="mb-3 flex items-center justify-between border-b border-light-outline-variant pb-2">
+                <div>
+                  <h2 className="font-headline text-title-md text-light-on-surface">Edit {editing.full_name}</h2>
+                  <p className="font-mono text-mono-sm text-light-on-surface-variant">{editing.email}</p>
+                </div>
+                <button type="button" onClick={() => setEditing(null)} className="font-label text-label-sm text-light-primary hover:underline">
+                  Close
+                </button>
+              </div>
+              <form onSubmit={saveEdit} className="space-y-3" noValidate>
+                {editError && <Alert tone="error">{editError}</Alert>}
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <input className={pillInput} placeholder="Full name" value={editForm.full_name} onChange={(e) => setEditForm({ ...editForm, full_name: e.target.value })} required />
+                  <input className={pillInput} placeholder="Phone" value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} />
+                  {editing.role !== "citizen" && (
+                    <select className={pillInput} value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value as "authority" | "admin" })}>
+                      <option value="authority">Authority</option>
+                      <option value="admin">Administrator</option>
+                    </select>
+                  )}
+                  {editForm.role === "authority" && editing.role !== "citizen" && (
+                    <select className={pillInput} value={editForm.jurisdiction_id} onChange={(e) => setEditForm({ ...editForm, jurisdiction_id: e.target.value })}>
+                      <option value="">Select jurisdiction</option>
+                      {jurisdictionOptions.map((item) => (
+                        <option key={item.id} value={item.id}>{item.name} ({item.code})</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                {editForm.role === "admin" && editing.role !== "citizen" && renderPermissionPicker(editForm, setEditForm)}
+                <label className="inline-flex items-center gap-2 font-label text-label-sm text-light-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={editForm.is_active}
+                    disabled={currentUser?.id === editing.id}
+                    onChange={(e) => setEditForm({ ...editForm, is_active: e.target.checked })}
+                    className="rounded border-light-outline text-light-primary"
+                  />
+                  Account is active
+                </label>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setEditing(null)} className="rounded-full border border-light-outline-variant px-4 py-1.5 font-label text-label-sm">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={saving} className="rounded-full bg-light-primary px-5 py-1.5 font-label text-label-sm text-light-on-primary">
+                    {saving ? "Saving…" : "Save changes"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* Filter Bar */}
+          <section className="grid grid-cols-1 gap-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm md:grid-cols-12">
+            <div className="relative flex items-center md:col-span-9">
+              <span className="material-symbols-outlined pointer-events-none absolute left-3 text-title-md text-light-on-surface-variant" aria-hidden="true">
+                search
+              </span>
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => {
+                  setSearchInput(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Search name or email..."
+                className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-low py-1.5 pl-9 pr-3 font-body text-body-md"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <select
+                value={roleFilter}
+                onChange={(e) => {
+                  setRoleFilter(e.target.value);
+                  setPage(1);
+                }}
+                className={pillInput}
+              >
+                <option value="">All roles</option>
+                {(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => (
+                  <option key={role} value={role}>{ROLE_LABELS[role]}</option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          <div className="grid grid-cols-1 items-start gap-gutter-md xl:grid-cols-12">
+            <section className={`overflow-hidden rounded-lg border border-light-outline-variant bg-light-surface-container-lowest shadow-sm ${activityUser ? "xl:col-span-8" : "xl:col-span-12"}`}>
+              {list.loading ? (
+                <div className="p-6"><InlineLoader label="Loading users…" /></div>
+              ) : !list.data || list.data.items.length === 0 ? (
+                <div className="p-6">
+                  <EmptyState icon={<UsersIcon className="h-5 w-5" />} title="No users found" description="Try another search or role filter." />
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-light-outline-variant bg-light-surface-container-low">
+                        <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">User</th>
+                        <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Role</th>
+                        <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Jurisdiction</th>
+                        <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Status</th>
+                        <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Last sign-in</th>
+                        <th className="px-3 py-2.5 text-right font-label text-label-sm uppercase text-light-on-surface-variant">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-light-outline-variant">
+                      {list.data.items.map((item) => (
+                        <tr key={item.id} className="hover:bg-light-surface-container-low">
+                          <td className="px-3 py-2.5">
+                            <p className="font-title text-label-lg text-light-on-surface">{item.full_name}</p>
+                            <p className="font-mono text-[11px] text-light-on-surface-variant">{item.email}</p>
+                          </td>
+                          <td className="px-3 py-2.5"><RoleBadge role={item.role} /></td>
+                          <td className="px-3 py-2.5 font-body text-body-md">{item.jurisdiction?.name ?? "—"}</td>
+                          <td className="px-3 py-2.5">
+                            <span className={`rounded-full px-2 py-0.5 font-label text-label-sm ${item.is_active ? "bg-success-container text-on-success-container" : "bg-light-surface-container text-light-on-surface-variant"}`}>
+                              {item.is_active ? "Active" : "Inactive"}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-light-on-surface-variant">
+                            {formatDateTime(item.last_login_at)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                            <div className="inline-flex gap-1.5">
+                              <button type="button" onClick={() => setActivityUser(item)} className="rounded-full border border-light-outline-variant px-2.5 py-1 font-label text-label-sm hover:bg-light-surface-container">
+                                Activity
+                              </button>
+                              <button type="button" onClick={() => startEdit(item)} className="rounded-full bg-light-secondary-container px-2.5 py-1 font-label text-label-sm text-light-on-secondary-container">
+                                Edit
+                              </button>
+                              {item.id !== currentUser?.id && item.is_active && (
+                                <button type="button" onClick={() => deactivate(item)} className="rounded-full px-2.5 py-1 font-label text-label-sm text-light-error hover:bg-light-error-container">
+                                  Disable
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {activityUser && (
+              <aside className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm xl:col-span-4">
+                <div className="flex items-start justify-between gap-2 border-b border-light-outline-variant pb-2">
+                  <div className="min-w-0">
+                    <h2 className="truncate font-headline text-title-md text-light-on-surface">{activityUser.full_name}</h2>
+                    <p className="font-label text-label-sm text-light-on-surface-variant">Recent audit activity</p>
+                  </div>
+                  <button type="button" onClick={() => setActivityUser(null)} className="font-label text-label-sm text-light-primary hover:underline">
+                    Close
+                  </button>
+                </div>
+                {activityLogs.loading ? (
+                  <InlineLoader />
+                ) : !activityLogs.data || activityLogs.data.items.length === 0 ? (
+                  <p className="py-4 text-center font-body text-body-md text-light-on-surface-variant">No recorded activity.</p>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {activityLogs.data.items.map((entry) => (
+                      <div key={entry.id} className="rounded-md bg-light-surface-container-low p-2">
+                        <p className="font-mono text-mono-sm text-light-primary">{entry.action}</p>
+                        <p className="font-mono text-[11px] text-light-on-surface-variant">{formatDateTime(entry.created_at)}</p>
+                      </div>
                     ))}
-                  </Select>
+                  </div>
                 )}
-              </div>
-              {editForm.role === "admin" && editing.role !== "citizen" && renderPermissionPicker(editForm, setEditForm)}
-              <label className="flex items-center gap-2 text-sm text-slate-700">
-                <input
-                  type="checkbox"
-                  className="h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-500"
-                  checked={editForm.is_active}
-                  disabled={currentUser?.id === editing.id}
-                  onChange={(event) => setEditForm({ ...editForm, is_active: event.target.checked })}
-                />
-                Account is active
-                {currentUser?.id === editing.id && <span className="text-xs text-slate-500">(you cannot deactivate your own account)</span>}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                <Button type="submit" loading={saving}>
-                  Save changes
-                </Button>
-                <Button type="button" variant="secondary" onClick={() => setEditing(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </CardBody>
-        </Card>
-      )}
-
-      <Card>
-        <CardBody className="grid gap-3 md:grid-cols-[1fr_200px]">
-          <div className="relative">
-            <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(event) => {
-                setSearchInput(event.target.value);
-                setPage(1);
-              }}
-              placeholder="Search name or email"
-              aria-label="Search users"
-              className="block h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 shadow-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
-            />
+              </aside>
+            )}
           </div>
-          <select
-            aria-label="Filter users by role"
-            value={roleFilter}
-            onChange={(event) => {
-              setRoleFilter(event.target.value);
-              setPage(1);
-            }}
-            className="block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
-          >
-            <option value="">All roles</option>
-            {(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => (
-              <option key={role} value={role}>
-                {ROLE_LABELS[role]}
-              </option>
-            ))}
-          </select>
-        </CardBody>
-      </Card>
 
-      {list.error && (
-        <Alert tone="error">
-          {list.error}{" "}
-          <button type="button" onClick={list.reload} className="font-semibold underline">
-            Try again
-          </button>
-        </Alert>
-      )}
-
-      {list.loading ? (
-        <InlineLoader label="Loading users…" />
-      ) : !list.data || list.data.items.length === 0 ? (
-        <EmptyState icon={<UsersIcon className="h-5 w-5" />} title="No users found" description="Try another search or role filter." />
-      ) : (
-        <>
-          <Table>
-            <THead>
-              <TR>
-                <TH>User</TH>
-                <TH>Role</TH>
-                <TH>Jurisdiction</TH>
-                <TH>Status</TH>
-                <TH>Last sign-in</TH>
-                <TH className="text-right">Actions</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {list.data.items.map((item) => (
-                <TR key={item.id}>
-                  <TD>
-                    <p className="font-medium text-slate-900">{item.full_name}</p>
-                    <p className="text-xs text-slate-500">{item.email}</p>
-                  </TD>
-                  <TD>
-                    <RoleBadge role={item.role} />
-                  </TD>
-                  <TD className="text-sm">{item.jurisdiction ? item.jurisdiction.name : "—"}</TD>
-                  <TD>
-                    <Badge tone={item.is_active ? "success" : "neutral"}>{item.is_active ? "Active" : "Inactive"}</Badge>
-                  </TD>
-                  <TD className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(item.last_login_at)}</TD>
-                  <TD>
-                    <div className="flex justify-end gap-2">
-                      <Button size="sm" variant="secondary" onClick={() => startEdit(item)}>
-                        Edit
-                      </Button>
-                      {item.id !== currentUser?.id && item.is_active && (
-                        <Button size="sm" variant="ghost" onClick={() => deactivate(item)}>
-                          Deactivate
-                        </Button>
-                      )}
-                    </div>
-                  </TD>
-                </TR>
-              ))}
-            </TBody>
-          </Table>
-          <Pagination page={list.data.pagination.page} pages={list.data.pagination.pages} total={list.data.pagination.total} onChange={setPage} />
+          {list.data && list.data.pagination.pages > 1 && (
+            <Pagination page={list.data.pagination.page} pages={list.data.pagination.pages} total={list.data.pagination.total} onChange={setPage} />
+          )}
         </>
+      ) : (
+        <section className="overflow-hidden rounded-lg border border-light-outline-variant bg-light-surface-container-lowest shadow-sm">
+          <div className="border-b border-light-outline-variant px-gutter-md py-3">
+            <h2 className="font-headline text-title-md text-light-on-surface">Repair teams across all wards</h2>
+          </div>
+          {teams.loading ? (
+            <div className="p-6"><InlineLoader label="Loading repair teams…" /></div>
+          ) : !teams.data || teams.data.length === 0 ? (
+            <p className="p-6 text-center font-body text-body-md text-light-on-surface-variant">No repair teams created yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-light-outline-variant bg-light-surface-container-low">
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Team</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Ward</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Lead</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Status</th>
+                    <th className="px-3 py-2.5 text-right font-label text-label-sm uppercase text-light-on-surface-variant">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant">
+                  {teams.data.map((team) => (
+                    <tr key={team.id} className="hover:bg-light-surface-container-low">
+                      <td className="px-3 py-2.5 font-title text-label-lg text-light-on-surface">{team.name}</td>
+                      <td className="px-3 py-2.5 font-body text-body-md">{team.jurisdiction?.name ?? "—"}</td>
+                      <td className="px-3 py-2.5 font-body text-body-md">{team.lead_user?.full_name ?? "—"}</td>
+                      <td className="px-3 py-2.5">
+                        <span className={`rounded-full px-2 py-0.5 font-label text-label-sm ${team.is_active ? "bg-success-container text-on-success-container" : "bg-light-surface-container text-light-on-surface-variant"}`}>
+                          {team.is_active ? "Active" : "Inactive"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          disabled={teamBusy === team.id}
+                          onClick={() => toggleTeam(team)}
+                          className="rounded-full border border-light-outline-variant px-3 py-1 font-label text-label-sm hover:bg-light-surface-container"
+                        >
+                          {team.is_active ? "Disable" : "Activate"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

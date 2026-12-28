@@ -662,8 +662,56 @@ export interface ScoringMeta {
     parameters: Record<string, unknown>;
   }[];
   default_settings?: Record<string, number>;
+  setting_limits?: Record<string, { min: number; max: number }>;
+  sample_tickets?: ScoringSampleInput[];
   priority_thresholds: Record<string, number>;
   permissions: { key: string; description: string }[];
+}
+
+export interface ScoringSampleInput {
+  label: string;
+  damage_type: DamageType;
+  severity_claim: SeverityLevel | null;
+  unique_reports: number;
+  pending_days: number;
+  road_class?: string | null;
+  near_school_hospital?: boolean | null;
+  traffic_exposure?: number | null;
+}
+
+export interface ScoringPreviewResult {
+  configuration_version: number;
+  samples: {
+    label: string;
+    damage_type: string;
+    severity_claim: string | null;
+    unique_reports: number;
+    pending_days: number;
+    score: number;
+    priority: TicketPriority;
+    damage_severity_score: number;
+    escalated: boolean;
+    thresholds: Record<string, number>;
+  }[];
+}
+
+export interface RecalculationPreviewResult {
+  configuration_id: string;
+  configuration_name: string;
+  configuration_version: number;
+  affected_count: number;
+  changed_count: number;
+  tickets: {
+    ticket_id: string;
+    ticket_number: string;
+    title: string;
+    status: TicketStatus;
+    previous_score: number | null;
+    new_score: number;
+    delta: number | null;
+    previous_priority: TicketPriority | null;
+    new_priority: TicketPriority;
+  }[];
 }
 
 export interface AuditLogEntry {
@@ -885,19 +933,118 @@ export interface AuthorityRealtimeEvent {
   created_at: string;
 }
 
+export interface SystemHealthSummary {
+  status: "ok" | "degraded" | string;
+  degraded_reasons: string[];
+  queue_backend: string | null;
+  queue_reachable: boolean;
+  workers_active: number;
+  jobs_pending: number;
+  jobs_queued: number;
+  jobs_running: number;
+  jobs_failed: number;
+  engine_loaded_in_this_process: boolean;
+}
+
 export interface AdminDashboardData {
   summary: {
     total_users: number;
+    total_citizens?: number;
+    total_authority_users?: number;
+    total_admins?: number;
     total_reports: number;
     total_tickets: number;
     total_jurisdictions: number;
+    active_jurisdictions?: number;
     total_road_segments: number;
     active_hotspots: number;
+    failed_inference_jobs?: number;
+    system_health_status?: string;
+    current_scoring_version?: number | null;
+    current_scoring_name?: string | null;
   };
+  system_health?: SystemHealthSummary;
   users_by_role: Record<string, number>;
   tickets_by_status: Record<string, number>;
   reports_by_status: Record<string, number>;
   recent_audit: AuditLogEntry[];
+}
+
+export interface AdminMonitoringData {
+  health: {
+    status: string;
+    degraded_reasons: string[];
+    queue: { backend?: string; reachable?: boolean; error?: string };
+    workers: {
+      total: number;
+      active: number;
+      stale: number;
+      items: {
+        worker_id: string;
+        hostname: string | null;
+        device: string | null;
+        queue_backend: string | null;
+        status: string;
+        engine_loaded: boolean;
+        processed_jobs: number;
+        failed_jobs: number;
+        last_heartbeat_at: string | null;
+        healthy: boolean;
+      }[];
+    };
+    jobs: Record<string, number>;
+    engine: {
+      engine_loaded_in_this_process: boolean;
+      configured_device: string;
+      main_weights: string;
+      secondary_weights: string;
+      queue_backend: string;
+    };
+    settings: Record<string, unknown>;
+    checked_at: string;
+  };
+  metrics: {
+    inference_request_count: number;
+    completed_jobs: number;
+    failed_jobs: number;
+    queue_depth: number;
+    total_predictions: number;
+    manual_review_count: number;
+    manual_review_rate: number;
+    avg_latency_ms: number | null;
+  };
+  model_versions: {
+    configured: {
+      main_weights: string;
+      secondary_weights: string;
+      device: string;
+    };
+    observed: string[];
+  };
+  class_distribution: Record<string, number>;
+  decision_distribution: Record<string, number>;
+  recent_failed_jobs: {
+    id: string;
+    job_key: string;
+    report_id: string;
+    attempts: number;
+    max_attempts: number;
+    last_error: string | null;
+    updated_at: string | null;
+  }[];
+  evaluation_metrics: {
+    available: boolean;
+    note: string;
+    runs: {
+      dataset_name: string;
+      evaluated_at: string;
+      precision: number;
+      recall: number;
+      map50: number;
+      map50_95?: number;
+      notes?: string;
+    }[];
+  };
 }
 
 export interface Pagination {

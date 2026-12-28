@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { FullPageLoader } from "../components/ui/Spinner";
+import { PageTransition } from "../components/ui/PageTransition";
 import { useAuth } from "../hooks/useAuth";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { AuthorityLayout } from "../layouts/AuthorityLayout";
@@ -7,6 +8,7 @@ import { CitizenLayout } from "../layouts/LayoutParts";
 import { AdminDashboard } from "../pages/admin/AdminDashboard";
 import { AuditLogsPage } from "../pages/admin/AuditLogsPage";
 import { JurisdictionsPage } from "../pages/admin/JurisdictionsPage";
+import { MonitoringPage } from "../pages/admin/MonitoringPage";
 import { ScoringPage } from "../pages/admin/ScoringPage";
 import { UsersPage } from "../pages/admin/UsersPage";
 import { AuthorityDashboard } from "../pages/authority/AuthorityDashboard";
@@ -41,10 +43,10 @@ export function AppRoutes() {
     <Routes>
       <Route path="/" element={<HomeRoute />} />
 
-      <Route path="/login" element={<AuthPage initialMode="signin" />} />
-      <Route path="/register" element={<AuthPage initialMode="signup" />} />
+      <Route path="/login" element={<PageTransition><AuthPage initialMode="signin" /></PageTransition>} />
+      <Route path="/register" element={<PageTransition><AuthPage initialMode="signup" /></PageTransition>} />
 
-      <Route path="/forbidden" element={<ForbiddenPage />} />
+      <Route path="/forbidden" element={<PageTransition><ForbiddenPage /></PageTransition>} />
 
       {/* Citizen workspace: mobile-first */}
       <Route
@@ -97,12 +99,13 @@ export function AppRoutes() {
         <Route path="users" element={<UsersPage />} />
         <Route path="jurisdictions" element={<JurisdictionsPage />} />
         <Route path="scoring" element={<ScoringPage />} />
+        <Route path="monitoring" element={<MonitoringPage />} />
         <Route path="audit-logs" element={<AuditLogsPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="profile" element={<ProfilePage />} />
       </Route>
 
-      <Route path="*" element={<NotFoundPage />} />
+      <Route path="*" element={<PageTransition><NotFoundPage /></PageTransition>} />
     </Routes>
   );
 }

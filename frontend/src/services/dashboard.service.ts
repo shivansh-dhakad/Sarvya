@@ -1,6 +1,7 @@
 import { api, unwrap } from "./api";
 import type {
   AdminDashboardData,
+  AdminMonitoringData,
   ApiEnvelope,
   AuthorityDashboardData,
   AuthorityMapData,
@@ -24,4 +25,5 @@ export const dashboardService = {
   authorityMap: (params: AuthorityMapParams) =>
     unwrap(api.get<ApiEnvelope<AuthorityMapData>>(`/dashboard/authority/map${buildQuery({ ...params })}`)),
   admin: () => unwrap(api.get<ApiEnvelope<AdminDashboardData>>("/dashboard/admin")),
+  adminMonitoring: () => unwrap(api.get<ApiEnvelope<AdminMonitoringData>>("/dashboard/admin/monitoring")),
 };

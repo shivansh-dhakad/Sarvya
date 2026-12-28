@@ -10,6 +10,7 @@ import {
   UserIcon,
 } from "../components/Icons";
 import { LanguageToggle } from "../components/citizen/LanguageToggle";
+import { PageTransition } from "../components/ui/PageTransition";
 import { useAuth } from "../hooks/useAuth";
 import { useTranslation } from "../i18n/I18nContext";
 import { notificationsService } from "../services/notifications.service";
@@ -45,9 +46,9 @@ export function AuthLayout() {
         </div>
       </header>
       <main className="flex flex-1 items-start justify-center px-4 py-10 sm:px-6 sm:py-16">
-        <div className="w-full max-w-md">
+        <PageTransition className="w-full max-w-md">
           <Outlet />
-        </div>
+        </PageTransition>
       </main>
       <footer className="border-t border-light-outline-variant bg-light-surface-container-lowest py-5 text-center text-xs text-light-on-surface-variant">
         Sarvya · Road Infrastructure Intelligence Platform
@@ -195,7 +196,9 @@ export function CitizenLayout() {
       )}
 
       <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-28 pt-5 sm:px-6 md:pb-12 md:pt-6">
-        <Outlet />
+        <PageTransition>
+          <Outlet />
+        </PageTransition>
       </main>
 
       <nav
@@ -390,7 +393,9 @@ export function DashboardLayout({
         </header>
 
         <main className="page-container">
-          <Outlet />
+          <PageTransition>
+            <Outlet />
+          </PageTransition>
         </main>
       </div>
     </div>

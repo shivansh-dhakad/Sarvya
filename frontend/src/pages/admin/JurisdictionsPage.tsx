@@ -1,18 +1,14 @@
 import { useState, type FormEvent } from "react";
-import { MapPinIcon, PlusIcon } from "../../components/Icons";
+import { MapPinIcon } from "../../components/Icons";
 import { Alert } from "../../components/ui/Alert";
-import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { Input } from "../../components/ui/Input";
-import { EmptyState, PageHeader } from "../../components/ui/Misc";
+import { EmptyState } from "../../components/ui/Misc";
 import { InlineLoader } from "../../components/ui/Spinner";
-import { TBody, TD, TH, THead, TR, Table } from "../../components/ui/Table";
 import { useApi } from "../../hooks/useApi";
 import { useToast } from "../../hooks/useToast";
 import { getApiErrorMessage } from "../../services/api";
+import { roadSegmentsService } from "../../services/admin.service";
 import { jurisdictionsService, type JurisdictionInput } from "../../services/jurisdictions.service";
-import { formatDate, formatCoords } from "../../utils/format";
+import { formatCoords, formatDate } from "../../utils/format";
 import type { Jurisdiction } from "../../types";
 
 interface FormState {
@@ -21,6 +17,7 @@ interface FormState {
   description: string;
   center_latitude: string;
   center_longitude: string;
+  boundary: string;
   is_active: boolean;
 }
 
@@ -30,19 +27,12 @@ const emptyForm: FormState = {
   description: "",
   center_latitude: "",
   center_longitude: "",
+  boundary: "",
   is_active: true,
 };
 
-function toInput(form: FormState): JurisdictionInput {
-  return {
-    name: form.name.trim(),
-    code: form.code.trim().toUpperCase(),
-    description: form.description.trim() || undefined,
-    center_latitude: form.center_latitude === "" ? null : Number(form.center_latitude),
-    center_longitude: form.center_longitude === "" ? null : Number(form.center_longitude),
-    is_active: form.is_active,
-  };
-}
+const pillInput =
+  "w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20";
 
 export function JurisdictionsPage() {
   const { success, error: toastError } = useToast();
@@ -57,38 +47,61 @@ export function JurisdictionsPage() {
   const [editForm, setEditForm] = useState<FormState>(emptyForm);
   const [editError, setEditError] = useState<string | null>(null);
 
-  const validate = (form: FormState): string | null => {
-    if (form.name.trim().length < 2) return "Enter a name of at least 2 characters.";
-    if (!/^[A-Za-z0-9_-]{2,30}$/.test(form.code.trim())) return "The code must be 2 to 30 letters, digits, - or _.";
+  const [selectedWard, setSelectedWard] = useState<Jurisdiction | null>(null);
+  const segments = useApi(
+    () => (selectedWard ? roadSegmentsService.list(selectedWard.id, true) : Promise.resolve([])),
+    [selectedWard?.id],
+  );
+  const [segForm, setSegForm] = useState({
+    name: "",
+    road_code: "",
+    road_class: "collector",
+    traffic_exposure: "3",
+    near_school_hospital: false,
+  });
+  const [segSaving, setSegSaving] = useState(false);
+
+  const buildPayload = (form: FormState): { input?: JurisdictionInput; error?: string } => {
+    if (form.name.trim().length < 2) return { error: "Enter a name of at least 2 characters." };
+    if (!/^[A-Za-z0-9_-]{2,30}$/.test(form.code.trim())) return { error: "The code must be 2 to 30 letters, digits, - or _." };
     if ((form.center_latitude === "") !== (form.center_longitude === "")) {
-      return "Enter both center coordinates, or leave both empty.";
+      return { error: "Enter both center coordinates, or leave both empty." };
     }
-    if (form.center_latitude !== "") {
-      const lat = Number(form.center_latitude);
-      const lng = Number(form.center_longitude);
-      if (Number.isNaN(lat) || lat < -90 || lat > 90) return "Latitude must be between -90 and 90.";
-      if (Number.isNaN(lng) || lng < -180 || lng > 180) return "Longitude must be between -180 and 180.";
+    let parsedBoundary: unknown = undefined;
+    if (form.boundary.trim()) {
+      try {
+        parsedBoundary = JSON.parse(form.boundary);
+      } catch {
+        return { error: "Boundary must be valid GeoJSON Polygon JSON." };
+      }
     }
-    return null;
+    return {
+      input: {
+        name: form.name.trim(),
+        code: form.code.trim().toUpperCase(),
+        description: form.description.trim() || undefined,
+        center_latitude: form.center_latitude === "" ? null : Number(form.center_latitude),
+        center_longitude: form.center_longitude === "" ? null : Number(form.center_longitude),
+        boundary: parsedBoundary,
+        is_active: form.is_active,
+      },
+    };
   };
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
-    const problem = validate(createForm);
-    if (problem) {
-      setCreateError(problem);
-      return;
-    }
+    const { input, error: err } = buildPayload(createForm);
+    if (err || !input) return setCreateError(err ?? "Invalid input.");
     setCreateError(null);
     setSaving(true);
     try {
-      await jurisdictionsService.create(toInput(createForm));
+      await jurisdictionsService.create(input);
       success("Jurisdiction created.");
       setCreateForm(emptyForm);
       setShowCreate(false);
       reload();
-    } catch (err) {
-      setCreateError(getApiErrorMessage(err, "Could not create the jurisdiction."));
+    } catch (e) {
+      setCreateError(getApiErrorMessage(e, "Could not create the jurisdiction."));
     } finally {
       setSaving(false);
     }
@@ -103,6 +116,7 @@ export function JurisdictionsPage() {
       description: jurisdiction.description ?? "",
       center_latitude: jurisdiction.center ? String(jurisdiction.center.latitude) : "",
       center_longitude: jurisdiction.center ? String(jurisdiction.center.longitude) : "",
+      boundary: jurisdiction.boundary ? JSON.stringify(jurisdiction.boundary, null, 2) : "",
       is_active: jurisdiction.is_active,
     });
   };
@@ -110,34 +124,59 @@ export function JurisdictionsPage() {
   const saveEdit = async (event: FormEvent) => {
     event.preventDefault();
     if (!editing) return;
-    const problem = validate(editForm);
-    if (problem) {
-      setEditError(problem);
-      return;
-    }
+    const { input, error: err } = buildPayload(editForm);
+    if (err || !input) return setEditError(err ?? "Invalid input.");
     setEditError(null);
     setSaving(true);
     try {
-      await jurisdictionsService.update(editing.id, toInput(editForm));
+      await jurisdictionsService.update(editing.id, input);
       success("Jurisdiction updated.");
       setEditing(null);
       reload();
-    } catch (err) {
-      setEditError(getApiErrorMessage(err, "Could not update the jurisdiction."));
+    } catch (e) {
+      setEditError(getApiErrorMessage(e, "Could not update the jurisdiction."));
     } finally {
       setSaving(false);
     }
   };
 
   const remove = async (jurisdiction: Jurisdiction) => {
-    if (!window.confirm(`Remove ${jurisdiction.name}? This only works when no tickets or users reference it.`)) return;
+    if (!window.confirm(`Remove ${jurisdiction.name}? Only works when no tickets or users reference it.`)) return;
     try {
       await jurisdictionsService.remove(jurisdiction.id);
       success("Jurisdiction removed.");
       if (editing?.id === jurisdiction.id) setEditing(null);
+      if (selectedWard?.id === jurisdiction.id) setSelectedWard(null);
       reload();
-    } catch (err) {
-      toastError(getApiErrorMessage(err));
+    } catch (e) {
+      toastError(getApiErrorMessage(e));
+    }
+  };
+
+  const addRoadSegment = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedWard) return;
+    if (segForm.name.trim().length < 2) {
+      toastError("Enter a road segment name.");
+      return;
+    }
+    setSegSaving(true);
+    try {
+      await roadSegmentsService.create({
+        name: segForm.name.trim(),
+        road_code: segForm.road_code.trim() || undefined,
+        road_class: segForm.road_class,
+        jurisdiction_id: selectedWard.id,
+        traffic_exposure: Number(segForm.traffic_exposure),
+        near_school_hospital: segForm.near_school_hospital,
+      });
+      success("Road segment added.");
+      setSegForm({ name: "", road_code: "", road_class: "collector", traffic_exposure: "3", near_school_hospital: false });
+      segments.reload();
+    } catch (e) {
+      toastError(getApiErrorMessage(e));
+    } finally {
+      setSegSaving(false);
     }
   };
 
@@ -148,125 +187,200 @@ export function JurisdictionsPage() {
     submitLabel: string,
     onCancel: () => void,
   ) => (
-    <form onSubmit={onSubmit} className="space-y-4" noValidate>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Input label="Name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Example: Central Zone" required />
-        <Input label="Code" value={form.code} onChange={(event) => setForm({ ...form, code: event.target.value })} placeholder="Example: CENTRAL" required />
-        <Input label="Center latitude" inputMode="decimal" value={form.center_latitude} onChange={(event) => setForm({ ...form, center_latitude: event.target.value })} placeholder="Optional" />
-        <Input label="Center longitude" inputMode="decimal" value={form.center_longitude} onChange={(event) => setForm({ ...form, center_longitude: event.target.value })} placeholder="Optional" />
+    <form onSubmit={onSubmit} className="space-y-3" noValidate>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <input className={pillInput} placeholder="Name (e.g. Central Zone) *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+        <input className={pillInput} placeholder="Code (e.g. CENTRAL) *" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required />
+        <input className={pillInput} placeholder="Center latitude" value={form.center_latitude} onChange={(e) => setForm({ ...form, center_latitude: e.target.value })} />
+        <input className={pillInput} placeholder="Center longitude" value={form.center_longitude} onChange={(e) => setForm({ ...form, center_longitude: e.target.value })} />
       </div>
-      <Input label="Description" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} maxLength={1000} placeholder="Optional" />
-      <label className="flex items-center gap-2 text-sm text-slate-700">
-        <input
-          type="checkbox"
-          className="h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-500"
-          checked={form.is_active}
-          onChange={(event) => setForm({ ...form, is_active: event.target.checked })}
-        />
-        Active (citizens can select this area)
-      </label>
-      <div className="flex flex-wrap gap-2">
-        <Button type="submit" loading={saving}>
-          {submitLabel}
-        </Button>
-        <Button type="button" variant="secondary" onClick={onCancel}>
-          Cancel
-        </Button>
+      <input className={pillInput} placeholder="Description (optional)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+      <textarea
+        rows={3}
+        value={form.boundary}
+        onChange={(e) => setForm({ ...form, boundary: e.target.value })}
+        placeholder='Optional GeoJSON Polygon boundary, e.g. {"type":"Polygon","coordinates":[...]}'
+        className="w-full rounded-md border border-light-outline-variant bg-light-surface-container-low px-3 py-2 font-mono text-xs"
+      />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="inline-flex items-center gap-2 font-label text-label-sm text-light-on-surface">
+          <input type="checkbox" checked={form.is_active} onChange={(e) => setForm({ ...form, is_active: e.target.checked })} className="rounded border-light-outline text-light-primary" />
+          Active (available to citizens and authorities)
+        </label>
+        <div className="flex gap-2">
+          <button type="button" onClick={onCancel} className="rounded-full border border-light-outline-variant px-4 py-1.5 font-label text-label-sm">
+            Cancel
+          </button>
+          <button type="submit" disabled={saving} className="rounded-full bg-light-primary px-5 py-1.5 font-label text-label-sm text-light-on-primary">
+            {saving ? "Saving…" : submitLabel}
+          </button>
+        </div>
       </div>
     </form>
   );
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow="Administration"
-        title="Jurisdictions"
-        description="Areas that group road segments, authority users, reports and tickets."
-        actions={
-          <Button variant={showCreate ? "secondary" : "primary"} onClick={() => setShowCreate((value) => !value)}>
-            <PlusIcon className="h-4 w-4" />
-            {showCreate ? "Close form" : "Add jurisdiction"}
-          </Button>
-        }
-      />
+    <div className="flex flex-col gap-gutter-md">
+      {/* Dark-Teal Header Strip */}
+      <section className="flex flex-col gap-gutter-sm rounded-lg bg-light-primary p-gutter-md text-light-on-primary shadow-sm md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-0.5">
+          <span className="font-mono text-mono-sm uppercase text-light-on-primary-container">
+            GEOGRAPHY · WARDS &amp; ZONES
+          </span>
+          <h1 className="font-headline text-headline-lg text-light-on-primary">Jurisdictions &amp; roads</h1>
+          <p className="font-body text-body-md text-light-on-primary-container">
+            Manage municipal zones, geographic boundaries, and associated road segments.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowCreate((v) => !v)}
+          className="shrink-0 self-start rounded-full bg-warning-container px-4 py-1.5 font-label text-label-sm text-on-warning-container md:self-center"
+        >
+          {showCreate ? "Close form" : "+ Add jurisdiction"}
+        </button>
+      </section>
 
       {showCreate && (
-        <Card>
-          <CardHeader title="New jurisdiction" />
-          <CardBody className="space-y-3">
-            {createError && <Alert tone="error">{createError}</Alert>}
-            {renderForm(createForm, setCreateForm, create, "Create jurisdiction", () => setShowCreate(false))}
-          </CardBody>
-        </Card>
+        <section className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+          <h2 className="mb-3 font-headline text-title-md text-light-on-surface">New jurisdiction</h2>
+          {createError && <Alert tone="error">{createError}</Alert>}
+          {renderForm(createForm, setCreateForm, create, "Create jurisdiction", () => setShowCreate(false))}
+        </section>
       )}
 
       {editing && (
-        <Card>
-          <CardHeader title={`Edit ${editing.name}`} />
-          <CardBody className="space-y-3">
-            {editError && <Alert tone="error">{editError}</Alert>}
-            {renderForm(editForm, setEditForm, saveEdit, "Save changes", () => setEditing(null))}
-          </CardBody>
-        </Card>
+        <section className="rounded-lg border border-light-primary bg-light-surface-container-lowest p-gutter-md shadow-sm">
+          <h2 className="mb-3 font-headline text-title-md text-light-on-surface">Edit {editing.name}</h2>
+          {editError && <Alert tone="error">{editError}</Alert>}
+          {renderForm(editForm, setEditForm, saveEdit, "Save changes", () => setEditing(null))}
+        </section>
       )}
 
-      {error && (
-        <Alert tone="error">
-          {error}{" "}
-          <button type="button" onClick={reload} className="font-semibold underline">
-            Try again
-          </button>
-        </Alert>
-      )}
+      {error && <Alert tone="error">{error}</Alert>}
 
-      {loading ? (
-        <InlineLoader label="Loading jurisdictions…" />
-      ) : !data || data.length === 0 ? (
-        <EmptyState
-          icon={<MapPinIcon className="h-5 w-5" />}
-          title="No jurisdictions yet"
-          description="Create the first area so citizens can submit reports and authorities can be assigned."
-        />
-      ) : (
-        <Table>
-          <THead>
-            <TR>
-              <TH>Name</TH>
-              <TH>Code</TH>
-              <TH>Center</TH>
-              <TH>Status</TH>
-              <TH>Created</TH>
-              <TH className="text-right">Actions</TH>
-            </TR>
-          </THead>
-          <TBody>
-            {data.map((jurisdiction) => (
-              <TR key={jurisdiction.id}>
-                <TD>
-                  <p className="font-medium text-slate-900">{jurisdiction.name}</p>
-                  {jurisdiction.description && <p className="max-w-xs truncate text-xs text-slate-500">{jurisdiction.description}</p>}
-                </TD>
-                <TD className="font-mono text-xs">{jurisdiction.code}</TD>
-                <TD className="whitespace-nowrap text-xs text-slate-500">{jurisdiction.center ? formatCoords(jurisdiction.center) : "—"}</TD>
-                <TD>
-                  <Badge tone={jurisdiction.is_active ? "success" : "neutral"}>{jurisdiction.is_active ? "Active" : "Inactive"}</Badge>
-                </TD>
-                <TD className="whitespace-nowrap text-xs text-slate-500">{formatDate(jurisdiction.created_at)}</TD>
-                <TD>
-                  <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => startEdit(jurisdiction)}>
-                      Edit
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => remove(jurisdiction)}>
-                      Remove
-                    </Button>
+      <div className="grid grid-cols-1 items-start gap-gutter-md xl:grid-cols-12">
+        <section className={`overflow-hidden rounded-lg border border-light-outline-variant bg-light-surface-container-lowest shadow-sm ${selectedWard ? "xl:col-span-7" : "xl:col-span-12"}`}>
+          {loading ? (
+            <div className="p-6"><InlineLoader label="Loading jurisdictions…" /></div>
+          ) : !data || data.length === 0 ? (
+            <div className="p-6">
+              <EmptyState icon={<MapPinIcon className="h-5 w-5" />} title="No jurisdictions yet" description="Create the first ward to begin." />
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-light-outline-variant bg-light-surface-container-low">
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Name</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Code</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Center</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Status</th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Created</th>
+                    <th className="px-3 py-2.5 text-right font-label text-label-sm uppercase text-light-on-surface-variant">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant">
+                  {data.map((j) => (
+                    <tr key={j.id} className={selectedWard?.id === j.id ? "bg-light-surface-container-low" : "hover:bg-light-surface-container-low"}>
+                      <td className="px-3 py-2.5">
+                        <p className="font-title text-label-lg text-light-on-surface">{j.name}</p>
+                        {j.description && <p className="max-w-xs truncate font-label text-[11px] text-light-on-surface-variant">{j.description}</p>}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-mono-sm text-light-primary">{j.code}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-light-on-surface-variant">
+                        {j.center ? formatCoords(j.center) : "—"}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className={`rounded-full px-2 py-0.5 font-label text-label-sm ${j.is_active ? "bg-success-container text-on-success-container" : "bg-light-surface-container text-light-on-surface-variant"}`}>
+                          {j.is_active ? "Active" : "Inactive"}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-light-on-surface-variant">
+                        {formatDate(j.created_at)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-right">
+                        <div className="inline-flex gap-1.5">
+                          <button type="button" onClick={() => setSelectedWard(j)} className="rounded-full border border-light-outline-variant px-2.5 py-1 font-label text-label-sm hover:bg-light-surface-container">
+                            Roads
+                          </button>
+                          <button type="button" onClick={() => startEdit(j)} className="rounded-full bg-light-secondary-container px-2.5 py-1 font-label text-label-sm text-light-on-secondary-container">
+                            Edit
+                          </button>
+                          <button type="button" onClick={() => remove(j)} className="rounded-full px-2.5 py-1 font-label text-label-sm text-light-error hover:bg-light-error-container">
+                            Remove
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {selectedWard && (
+          <aside className="flex flex-col gap-3 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm xl:col-span-5">
+            <div className="flex items-start justify-between gap-2 border-b border-light-outline-variant pb-2">
+              <div>
+                <h2 className="font-headline text-title-md text-light-on-surface">Roads · {selectedWard.name}</h2>
+                <p className="font-label text-label-sm text-light-on-surface-variant">Associated road segments &amp; traffic class.</p>
+              </div>
+              <button type="button" onClick={() => setSelectedWard(null)} className="font-label text-label-sm text-light-primary hover:underline">
+                Close
+              </button>
+            </div>
+
+            <form onSubmit={addRoadSegment} className="flex flex-col gap-2 rounded-md bg-light-surface-container-low p-3">
+              <div className="grid grid-cols-2 gap-2">
+                <input className={pillInput} placeholder="Road name *" value={segForm.name} onChange={(e) => setSegForm({ ...segForm, name: e.target.value })} required />
+                <input className={pillInput} placeholder="Code (optional)" value={segForm.road_code} onChange={(e) => setSegForm({ ...segForm, road_code: e.target.value })} />
+                <select className={pillInput} value={segForm.road_class} onChange={(e) => setSegForm({ ...segForm, road_class: e.target.value })}>
+                  <option value="arterial">Arterial</option>
+                  <option value="collector">Collector</option>
+                  <option value="local">Local</option>
+                </select>
+                <input className={pillInput} type="number" min={1} max={5} placeholder="Traffic (1-5)" value={segForm.traffic_exposure} onChange={(e) => setSegForm({ ...segForm, traffic_exposure: e.target.value })} />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-surface">
+                  <input type="checkbox" checked={segForm.near_school_hospital} onChange={(e) => setSegForm({ ...segForm, near_school_hospital: e.target.checked })} className="rounded border-light-outline text-light-primary" />
+                  Near school / hospital
+                </label>
+                <button type="submit" disabled={segSaving} className="rounded-full bg-light-primary px-3.5 py-1 font-label text-label-sm text-light-on-primary">
+                  {segSaving ? "Adding…" : "Add road"}
+                </button>
+              </div>
+            </form>
+
+            {segments.loading ? (
+              <InlineLoader />
+            ) : !segments.data || segments.data.length === 0 ? (
+              <p className="py-3 text-center font-body text-body-md text-light-on-surface-variant">No road segments linked yet.</p>
+            ) : (
+              <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
+                {segments.data.map((seg) => (
+                  <div key={seg.id} className="flex items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low px-2.5 py-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-title text-label-lg text-light-on-surface">{seg.name}</p>
+                      <p className="font-mono text-[11px] text-light-on-surface-variant">
+                        {seg.road_class ?? "—"} · Traffic {seg.traffic_exposure ?? "—"}
+                        {seg.near_school_hospital ? " · Critical locality" : ""}
+                      </p>
+                    </div>
+                    {seg.road_code && (
+                      <span className="shrink-0 rounded bg-light-surface-container px-2 py-0.5 font-mono text-[11px]">
+                        {seg.road_code}
+                      </span>
+                    )}
                   </div>
-                </TD>
-              </TR>
-            ))}
-          </TBody>
-        </Table>
-      )}
+                ))}
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
     </div>
   );
 }
