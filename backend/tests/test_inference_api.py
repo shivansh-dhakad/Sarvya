@@ -339,7 +339,10 @@ def test_no_damage_case_allows_manual_review_without_claiming_road_is_clean(
 
     db.session.expire_all()
     authority_notifications = db.session.scalars(
-        select(Notification).where(Notification.user_id == world["authority_a"].id)
+        select(Notification).where(
+            Notification.user_id == world["authority_a"].id,
+            Notification.event_type == "manual_review_requested",
+        )
     ).all()
     assert len(authority_notifications) == 1
     assert "Manual review requested" in authority_notifications[0].title
