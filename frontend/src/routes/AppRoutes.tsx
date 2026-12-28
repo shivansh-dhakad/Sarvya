@@ -3,7 +3,7 @@ import { FullPageLoader } from "../components/ui/Spinner";
 import { useAuth } from "../hooks/useAuth";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { AuthorityLayout } from "../layouts/AuthorityLayout";
-import { AuthLayout, CitizenLayout } from "../layouts/LayoutParts";
+import { CitizenLayout } from "../layouts/LayoutParts";
 import { AdminDashboard } from "../pages/admin/AdminDashboard";
 import { AuditLogsPage } from "../pages/admin/AuditLogsPage";
 import { JurisdictionsPage } from "../pages/admin/JurisdictionsPage";
@@ -20,8 +20,7 @@ import { MyReportsPage } from "../pages/citizen/MyReportsPage";
 import { NewReportPage } from "../pages/citizen/NewReportPage";
 import { ReportDetailPage } from "../pages/citizen/ReportDetailPage";
 import { LandingPage } from "../pages/public/LandingPage";
-import { LoginPage } from "../pages/public/LoginPage";
-import { RegisterPage } from "../pages/public/RegisterPage";
+import { AuthPage } from "../pages/public/AuthPage";
 import { ForbiddenPage, NotFoundPage } from "../pages/public/StatusPages";
 import { NotificationsPage } from "../pages/shared/NotificationsPage";
 import { ProfilePage } from "../pages/shared/ProfilePage";
@@ -40,10 +39,8 @@ export function AppRoutes() {
     <Routes>
       <Route path="/" element={<HomeRoute />} />
 
-      <Route element={<AuthLayout />}>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<RegisterPage />} />
-      </Route>
+      <Route path="/login" element={<AuthPage initialMode="signin" />} />
+      <Route path="/register" element={<AuthPage initialMode="signup" />} />
 
       <Route path="/forbidden" element={<ForbiddenPage />} />
 

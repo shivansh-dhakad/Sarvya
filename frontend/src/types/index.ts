@@ -91,10 +91,51 @@ export interface RoadSegmentSummary {
   jurisdiction_id: string;
 }
 
+export interface RoadSegmentHealthFactorBreakdown {
+  ticket_id: string;
+  priority: TicketPriority;
+  penalty: number;
+}
+
+export interface RoadSegmentHealth {
+  road_segment_id: string;
+  condition_score: number;
+  active_ticket_count: number;
+  repaired_ticket_count: number;
+  recent_verified_repairs: number;
+  factors: {
+    base_health: number;
+    active_damage_penalty: number;
+    active_ticket_breakdown: RoadSegmentHealthFactorBreakdown[];
+    verified_repair_bonus: number;
+    inspection_status: "recent" | "aging" | "stale" | "unavailable" | string;
+    inspection_age_days: number | null;
+    inspection_adjustment: number;
+  };
+  notes: string[];
+  calculated_at: string;
+}
+
 export interface RoadSegment extends RoadSegmentSummary {
   road_class: string | null;
   geometry: unknown;
   length_m: number | null;
+  condition_score: number | null;
+  active_ticket_count: number;
+  last_inspection_at: string | null;
+  last_condition_calculated_at: string | null;
+  traffic_exposure: number | null;
+  near_school_hospital: boolean | null;
+  health?: RoadSegmentHealth;
+  repair_history?: {
+    ticket_id: string;
+    ticket_number: string;
+    title: string;
+    damage_type: DamageType | null;
+    status: TicketStatus;
+    priority: TicketPriority | null;
+    resolved_at: string | null;
+  }[];
   is_active: boolean;
   jurisdiction: JurisdictionSummary | null;
   created_at: string;
@@ -282,6 +323,44 @@ export interface Report {
   prediction: PredictionSummary | null;
 }
 
+export interface ScoreFactorExplanation {
+  factor_key: string;
+  label: string;
+  weight: number;
+  raw_value: number | string | null;
+  normalized: number | null;
+  available: boolean;
+  detail: string;
+  effective_weight: number | null;
+}
+
+export interface PriorityExplanation {
+  score: number;
+  priority: TicketPriority;
+  damage_severity: {
+    score: number;
+    normalized?: number;
+    level: string;
+    category_base?: number;
+    extent?: string;
+    extent_multiplier?: number;
+  };
+  factors: ScoreFactorExplanation[];
+  weights: Record<string, number>;
+  effective_weights: Record<string, number | null>;
+  thresholds?: Record<string, number>;
+  escalated: boolean;
+  escalation_reason: string | null;
+  unavailable_factors: string[];
+  configuration_id?: string;
+  configuration_version: number;
+  calculated_at: string;
+  method?: string;
+  // Snapshot view keys (from /tickets/<id>/explanation)
+  trigger?: string;
+  explanation?: PriorityExplanation;
+}
+
 export interface TicketSummary {
   id: string;
   ticket_number: string;
@@ -289,6 +368,10 @@ export interface TicketSummary {
   status: TicketStatus;
   priority: TicketPriority;
   priority_score: number | null;
+  unique_reporter_count?: number;
+  scoring_config_version?: number | null;
+  scored_at?: string | null;
+  priority_explanation?: PriorityExplanation | null;
   verified_severity: SeverityLevel | null;
   damage_type: DamageType;
   jurisdiction_id: string;
@@ -476,6 +559,7 @@ export interface ScoringConfiguration {
   version: number;
   description: string | null;
   is_active: boolean;
+  settings?: Record<string, number | string>;
   effective_from: string | null;
   effective_to: string | null;
   factors: ScoringFactor[];
@@ -485,6 +569,7 @@ export interface ScoringConfiguration {
 
 export interface ScoringMeta {
   factor_keys: string[];
+  weighted_factor_keys?: string[];
   default_factors: {
     factor_key: string;
     label: string;
@@ -492,6 +577,7 @@ export interface ScoringMeta {
     description: string;
     parameters: Record<string, unknown>;
   }[];
+  default_settings?: Record<string, number>;
   priority_thresholds: Record<string, number>;
   permissions: { key: string; description: string }[];
 }
@@ -513,14 +599,38 @@ export interface Hotspot {
   id: string;
   name: string;
   status: "active" | "monitoring" | "resolved";
+  severity?: "normal" | "high" | string;
   risk_score: number | null;
   jurisdiction_id: string;
   jurisdiction: JurisdictionSummary | null;
+  road_segment_id?: string | null;
   center: GeoPoint | null;
+  boundary?: { type: string; coordinates: number[][][] | number[][] } | null;
   radius_m: number | null;
   report_count: number;
   ticket_count: number;
+  unique_reporter_count?: number;
+  distinct_ticket_count?: number;
+  critical_ticket_count?: number;
+  active_report_count?: number;
+  avg_priority_score?: number | null;
+  max_priority_score?: number | null;
+  window_days?: number | null;
+  config_version?: number | null;
+  first_detected_at?: string | null;
+  last_detected_at?: string | null;
+  created_date?: string | null;
   created_at: string;
+}
+
+export interface HotspotDetectionResult {
+  detected: number;
+  high_severity: number;
+  escalation_threshold_reporters: number;
+  hotspot_radius_m: number;
+  window_days: number;
+  configuration_version: number;
+  hotspots: Hotspot[];
 }
 
 export interface CitizenMapReport {

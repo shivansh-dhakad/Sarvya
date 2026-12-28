@@ -69,18 +69,42 @@ const PIPELINE_STEPS = [
   },
 ] as const;
 
+const NAV_LINKS = [
+  { href: "#pipeline", id: "pipeline", label: "Pipeline" },
+  { href: "#how-it-works", id: "how-it-works", label: "How it works" },
+  { href: "#roles", id: "roles", label: "Roles" },
+  { href: "#page-end", id: "page-end", label: "System info" },
+] as const;
+
 export function LandingPage() {
   const [scrollProgress, setScrollProgress] = useState(0);
+  const [activeNav, setActiveNav] = useState<string>("#pipeline");
 
   useEffect(() => {
     const onScroll = () => {
       const doc = document.documentElement;
       const max = doc.scrollHeight - doc.clientHeight;
       setScrollProgress(max > 0 ? Math.min(100, (window.scrollY / max) * 100) : 0);
+
+      // Highlight the nav item for the section nearest the top of the viewport.
+      if (max > 0 && window.scrollY >= max - 4) {
+        setActiveNav("#page-end");
+        return;
+      }
+      let current: string = NAV_LINKS[0].href;
+      for (const link of NAV_LINKS) {
+        const el = document.getElementById(link.id);
+        if (el && el.getBoundingClientRect().top <= 140) current = link.href;
+      }
+      setActiveNav(current);
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
   }, []);
 
   return (
@@ -98,12 +122,7 @@ export function LandingPage() {
               <span data-design-text-token="title-md" className="font-headline text-title-md text-light-on-surface">
                 Sarvya
               </span>
-              <span
-                data-design-text-token="mono-sm"
-                className="hidden sm:inline-flex font-mono text-mono-sm px-2 py-0.5 rounded bg-light-secondary-container text-light-on-secondary-container"
-              >
-                CIVIC AI
-              </span>
+              
             </div>
           </a>
 
@@ -112,30 +131,20 @@ export function LandingPage() {
             aria-label="Primary navigation"
             className="hidden lg:flex items-center gap-gutter-xs p-1 rounded-full bg-light-surface-container-low border border-light-outline-variant"
           >
-            <a
-              href="#pipeline"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-light-surface-container-lowest text-light-on-surface shadow-sm font-body text-label-lg transition-colors duration-state-change ease-state-change"
-            >
-              <span data-design-text-token="label-lg">Pipeline</span>
-            </a>
-            <a
-              href="#how-it-works"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-light-on-surface-variant font-body text-label-lg transition-colors duration-state-change ease-state-change hover:text-light-on-surface hover:bg-light-surface-container-lowest"
-            >
-              <span data-design-text-token="label-lg">How it works</span>
-            </a>
-            <a
-              href="#roles"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-light-on-surface-variant font-body text-label-lg transition-colors duration-state-change ease-state-change hover:text-light-on-surface hover:bg-light-surface-container-lowest"
-            >
-              <span data-design-text-token="label-lg">Roles</span>
-            </a>
-            <a
-              href="#page-end"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-light-on-surface-variant font-body text-label-lg transition-colors duration-state-change ease-state-change hover:text-light-on-surface hover:bg-light-surface-container-lowest"
-            >
-              <span data-design-text-token="label-lg">System info</span>
-            </a>
+            {NAV_LINKS.map((link) => {
+              const isActive = activeNav === link.href;
+              return (
+                <a
+                  key={link.href}
+                  href={link.href}
+                  aria-current={isActive ? "location" : undefined}
+                  onClick={() => setActiveNav(link.href)}
+                  className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full font-body text-label-lg transition-colors duration-state-change ease-state-change ${isActive ? "bg-light-surface-container-lowest text-light-on-surface shadow-sm" : "text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-lowest"}`}
+                >
+                  <span data-design-text-token="label-lg">{link.label}</span>
+                </a>
+              );
+            })}
           </nav>
 
           {/* Right Action Pair */}
@@ -295,7 +304,7 @@ export function LandingPage() {
         </section>
 
         {/* Section 2: Dark-Teal 7-Step Closed-Loop Pipeline (centered, names only by default, hover popup) */}
-        <section id="pipeline" className="w-full max-w-7xl mx-auto px-gutter-lg">
+        <section id="pipeline" className="relative z-20 w-full max-w-7xl mx-auto px-gutter-lg">
           <Reveal variant="scale">
           <div className="rounded-lg bg-light-primary text-light-on-primary p-gutter-xl shadow-md flex flex-col gap-gutter-xl">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-gutter-md">

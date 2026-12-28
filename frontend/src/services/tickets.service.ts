@@ -1,5 +1,5 @@
 import { api, unwrap, unwrapPaged } from "./api";
-import type { ApiEnvelope, Paged, Ticket, TicketSummary, TicketTrackingData } from "../types";
+import type { ApiEnvelope, Paged, PriorityExplanation, Ticket, TicketSummary, TicketTrackingData } from "../types";
 import { buildQuery } from "../utils/format";
 
 export interface TicketListParams {
@@ -36,6 +36,9 @@ export const ticketsService = {
   },
   async update(id: string, payload: Record<string, unknown>): Promise<Ticket> {
     return unwrap(api.patch<ApiEnvelope<Ticket>>(`/tickets/${id}`, payload));
+  },
+  async explanation(id: string): Promise<PriorityExplanation> {
+    return unwrap(api.get<ApiEnvelope<PriorityExplanation>>(`/tickets/${id}/explanation`));
   },
   async changeStatus(id: string, status: string, reason?: string): Promise<Ticket> {
     return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${id}/status`, { status, reason }));

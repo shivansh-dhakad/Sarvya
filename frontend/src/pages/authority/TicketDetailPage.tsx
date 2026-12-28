@@ -213,6 +213,120 @@ export function TicketDetailPage() {
           </Card>
 
           <Card>
+            <CardHeader
+              title="Why this score"
+              description="Explainable repair-priority breakdown saved when the ticket was scored."
+              action={
+                ticket.scoring_config_version != null ? (
+                  <span className="font-mono text-[11px] text-slate-500">Config v{ticket.scoring_config_version}</span>
+                ) : undefined
+              }
+            />
+            <CardBody className="space-y-4">
+              {!ticket.priority_explanation ? (
+                <p className="text-sm text-slate-500">No score explanation is saved for this ticket yet.</p>
+              ) : (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Repair priority score</p>
+                      <p className="mt-1 text-xl font-semibold text-slate-900">
+                        {ticket.priority_explanation.score} <span className="text-sm font-normal text-slate-500">/ 100</span>
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Priority category</p>
+                      <div className="mt-1.5">
+                        <PriorityBadge priority={ticket.priority_explanation.priority} />
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Damage severity</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-900">
+                        {ticket.priority_explanation.damage_severity.score} / 100
+                        <span className="ml-1.5 font-normal text-slate-500">
+                          ({ticket.priority_explanation.damage_severity.level})
+                        </span>
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Calculated</p>
+                      <p className="mt-1 text-xs text-slate-700">{formatDateTime(ticket.priority_explanation.calculated_at)}</p>
+                    </div>
+                  </div>
+
+                  {ticket.priority_explanation.escalated && (
+                    <Alert tone="warning">
+                      <span className="font-semibold">Immediate escalation. </span>
+                      {ticket.priority_explanation.escalation_reason ??
+                        "Critical damage severity escalates this ticket without waiting for more reports."}
+                    </Alert>
+                  )}
+
+                  {ticket.priority_explanation.unavailable_factors.length > 0 && (
+                    <Alert tone="info">
+                      Missing data for these factors was not invented:{" "}
+                      {ticket.priority_explanation.unavailable_factors.join(", ")}. Their weight is shared across the
+                      available factors.
+                    </Alert>
+                  )}
+
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="py-2 pr-3 font-semibold">Factor</th>
+                          <th className="py-2 pr-3 font-semibold">Raw value</th>
+                          <th className="py-2 pr-3 font-semibold">Normalized</th>
+                          <th className="py-2 pr-3 font-semibold">Weight</th>
+                          <th className="py-2 pr-3 font-semibold">Applied weight</th>
+                          <th className="py-2 pr-3 font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {ticket.priority_explanation.factors.map((factor) => (
+                          <tr key={factor.factor_key} className="align-top">
+                            <td className="py-2.5 pr-3">
+                              <p className="font-medium text-slate-800">{factor.label}</p>
+                              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{factor.detail}</p>
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 pr-3 font-mono text-slate-700">
+                              {factor.raw_value == null ? "—" : String(factor.raw_value)}
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
+                              {factor.normalized == null ? "—" : `${Math.round(factor.normalized * 100)}%`}
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
+                              {Math.round(factor.weight * 100)}%
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
+                              {factor.effective_weight != null ? `${Math.round(factor.effective_weight * 100)}%` : "—"}
+                            </td>
+                            <td className="whitespace-nowrap py-2.5 pr-3">
+                              {factor.available ? (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                  Used
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                                  Unavailable
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {ticket.scored_at && (
+                    <p className="text-[11px] text-slate-500">Saved {formatDateTime(ticket.scored_at)}</p>
+                  )}
+                </>
+              )}
+            </CardBody>
+          </Card>
+
+          <Card>
             <CardHeader title="Linked citizen reports" description="Each report keeps its own evidence, reporter and history." />
             <CardBody>
               {ticket.reports.length === 0 ? (

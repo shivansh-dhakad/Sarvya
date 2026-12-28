@@ -3,6 +3,7 @@ import type {
   ApiEnvelope,
   AuditLogEntry,
   Hotspot,
+  HotspotDetectionResult,
   Paged,
   RoadSegment,
   ScoringConfiguration,
@@ -108,8 +109,14 @@ export const hotspotsService = {
   list(params: HotspotParams): Promise<Paged<Hotspot>> {
     return unwrapPaged(api.get<ApiEnvelope<Hotspot[]>>(`/hotspots${buildQuery({ ...params })}`));
   },
+  async get(id: string): Promise<Hotspot> {
+    return unwrap(api.get<ApiEnvelope<Hotspot>>(`/hotspots/${id}`));
+  },
   async create(input: Record<string, unknown>): Promise<Hotspot> {
     return unwrap(api.post<ApiEnvelope<Hotspot>>("/hotspots", input));
+  },
+  async detect(jurisdictionId?: string): Promise<HotspotDetectionResult> {
+    return unwrap(api.post<ApiEnvelope<HotspotDetectionResult>>("/hotspots/detect", jurisdictionId ? { jurisdiction_id: jurisdictionId } : {}));
   },
 };
 
