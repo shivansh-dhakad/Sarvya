@@ -12,6 +12,8 @@ import { UsersPage } from "../pages/admin/UsersPage";
 import { AuthorityDashboard } from "../pages/authority/AuthorityDashboard";
 import { AuthorityMapPage } from "../pages/authority/AuthorityMapPage";
 import { AuthorityReportsPage } from "../pages/authority/AuthorityReportsPage";
+import { InvestigationPage } from "../pages/authority/InvestigationPage";
+import { TeamsPage } from "../pages/authority/TeamsPage";
 import { TicketDetailPage } from "../pages/authority/TicketDetailPage";
 import { TicketsPage } from "../pages/authority/TicketsPage";
 import { CitizenDashboard } from "../pages/citizen/CitizenDashboard";
@@ -76,6 +78,8 @@ export function AppRoutes() {
         <Route path="tickets/:ticketId" element={<TicketDetailPage />} />
         <Route path="reports" element={<AuthorityReportsPage />} />
         <Route path="map" element={<AuthorityMapPage />} />
+        <Route path="investigations" element={<InvestigationPage />} />
+        <Route path="teams" element={<TeamsPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="profile" element={<ProfilePage />} />
       </Route>

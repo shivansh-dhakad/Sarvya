@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type SVGProps } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   BellIcon,
   ClipboardIcon,
@@ -19,6 +19,7 @@ export interface NavItem {
   label: string;
   icon: ComponentType<SVGProps<SVGSVGElement>>;
   end?: boolean;
+  badge?: number;
 }
 
 export function AuthLayout() {
@@ -165,17 +166,20 @@ export function CitizenLayout() {
               <PlusIcon className="h-4 w-4" />
               {dict.nav.report}
             </Link>
-            <span className="hidden h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-700 sm:flex">
+            <Link
+              to="/citizen/profile"
+              aria-label={dict.nav.profile}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-light-secondary-container font-label text-label-sm text-light-on-secondary-container"
+            >
               {(user?.full_name ?? "?").slice(0, 1).toUpperCase()}
-            </span>
+            </Link>
             <button
               type="button"
               onClick={handleSignOut}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-light-on-surface-variant hover:bg-light-surface-container-low hover:text-light-on-surface"
               aria-label={dict.nav.signOut}
             >
               <LogoutIcon className="h-4 w-4" />
-              <span className="hidden lg:inline">{dict.nav.signOut}</span>
             </button>
           </div>
         </div>
@@ -195,7 +199,7 @@ export function CitizenLayout() {
       </main>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-light-outline-variant bg-light-surface-container-lowest pb-[env(safe-area-inset-bottom)] md:hidden"
         aria-label="Citizen navigation"
       >
         <div className="mx-auto flex max-w-lg items-end justify-around px-1 pb-1.5 pt-1">
@@ -207,32 +211,32 @@ export function CitizenLayout() {
                 to={item.to}
                 end={item.end}
                 className={({ isActive }) =>
-                  `relative flex min-h-[48px] min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+                  `relative flex min-h-[48px] min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 font-label text-label-sm transition-colors ${
                     item.raised
-                      ? "-mt-5"
+                      ? "-mt-4"
                       : isActive
-                        ? "text-brand-700"
-                        : "text-slate-500 hover:text-slate-800"
+                        ? "text-light-primary"
+                        : "text-light-on-surface-variant hover:text-light-on-surface"
                   }`
                 }
               >
                 {({ isActive }) => (
                   <>
                     {item.raised ? (
-                      <span className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-brand-700 text-white shadow-panel">
-                        <Icon className="h-6 w-6" />
+                      <span className="flex h-11 w-11 items-center justify-center rounded-full bg-light-primary text-light-on-primary shadow-md">
+                        <Icon className="h-5 w-5" />
                       </span>
                     ) : (
                       <span className="relative">
-                        <Icon className={`h-5 w-5 ${isActive ? "text-brand-700" : ""}`} />
+                        <Icon className={`h-5 w-5 ${isActive ? "text-light-primary" : ""}`} />
                         {item.badge && item.badge > 0 ? (
-                          <span className="absolute -right-2 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-700 px-1 text-[9px] font-bold text-white">
+                          <span className="absolute -right-2 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-light-tertiary-container px-1 font-mono text-[10px] font-medium text-light-on-primary">
                             {item.badge > 9 ? "9+" : item.badge}
                           </span>
                         ) : null}
                       </span>
                     )}
-                    <span className={item.raised ? "font-semibold text-brand-800" : ""}>{item.label}</span>
+                    <span className={item.raised ? "text-light-on-surface" : ""}>{item.label}</span>
                   </>
                 )}
               </NavLink>
@@ -244,9 +248,20 @@ export function CitizenLayout() {
   );
 }
 
-export function DashboardLayout({ roleLabel, navItems }: { roleLabel: string; navItems: NavItem[] }) {
+export function DashboardLayout({
+  roleLabel,
+  navItems,
+  live = false,
+}: {
+  roleLabel: string;
+  navItems: NavItem[];
+  live?: boolean;
+}) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const isActiveNav = (to: string, end?: boolean) =>
+    end ? location.pathname === to : location.pathname === to || location.pathname.startsWith(`${to}/`);
 
   const handleSignOut = async () => {
     await logout();
@@ -265,7 +280,15 @@ export function DashboardLayout({ roleLabel, navItems }: { roleLabel: string; na
                 CIVIC AI
               </span>
             </div>
-            <p className="text-[11px] font-medium uppercase tracking-wide text-light-on-surface-variant">{roleLabel}</p>
+            <p className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-light-on-surface-variant">
+              {roleLabel}
+              {live && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold normal-case tracking-normal text-brand-600">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  Live
+                </span>
+              )}
+            </p>
           </div>
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4" aria-label={`${roleLabel} navigation`}>
@@ -285,7 +308,16 @@ export function DashboardLayout({ roleLabel, navItems }: { roleLabel: string; na
                 }
               >
                 <Icon className="h-[18px] w-[18px] shrink-0" />
-                {item.label}
+                <span className="flex-1">{item.label}</span>
+                {item.badge && item.badge > 0 ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                      isActiveNav(item.to, item.end) ? "bg-white/20 text-white" : "bg-light-secondary-container text-light-on-surface"
+                    }`}
+                  >
+                    {item.badge > 99 ? "99+" : item.badge}
+                  </span>
+                ) : null}
               </NavLink>
             );
           })}
@@ -330,7 +362,7 @@ export function DashboardLayout({ roleLabel, navItems }: { roleLabel: string; na
               Sign out
             </button>
           </div>
-          <nav className="flex gap-1 overflow-x-auto border-t border-slate-100 px-2 py-1.5" aria-label={`${roleLabel} navigation`}>
+          <nav className="flex flex-wrap gap-1 border-t border-slate-100 px-2 py-1.5" aria-label={`${roleLabel} navigation`}>
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -346,6 +378,11 @@ export function DashboardLayout({ roleLabel, navItems }: { roleLabel: string; na
                 >
                   <Icon className="h-4 w-4" />
                   {item.label}
+                  {item.badge && item.badge > 0 ? (
+                    <span className="rounded-full bg-light-secondary-container px-1.5 py-0.5 text-[10px] font-semibold leading-none text-light-on-surface">
+                      {item.badge > 99 ? "99+" : item.badge}
+                    </span>
+                  ) : null}
                 </NavLink>
               );
             })}

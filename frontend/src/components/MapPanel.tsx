@@ -19,6 +19,7 @@ interface MapPanelProps {
   center?: [number, number];
   zoom?: number;
   className?: string;
+  scrollWheelZoom?: boolean;
 }
 
 const MARKER_COLORS: Record<NonNullable<MapMarker["tone"]>, string> = {
@@ -29,7 +30,14 @@ const MARKER_COLORS: Record<NonNullable<MapMarker["tone"]>, string> = {
   neutral: "#64748b",
 };
 
-export function MapPanel({ markers, height = "420px", center, zoom = 12, className = "" }: MapPanelProps) {
+export function MapPanel({
+  markers,
+  height = "420px",
+  center,
+  zoom = 12,
+  className = "",
+  scrollWheelZoom = true,
+}: MapPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
@@ -39,7 +47,7 @@ export function MapPanel({ markers, height = "420px", center, zoom = 12, classNa
     const map = L.map(containerRef.current, {
       center: center ?? [20.5937, 78.9629],
       zoom: center ? zoom : 5,
-      scrollWheelZoom: true,
+      scrollWheelZoom,
     });
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,

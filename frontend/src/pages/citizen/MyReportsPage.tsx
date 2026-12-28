@@ -4,7 +4,6 @@ import { ChevronRightIcon, ClipboardIcon, MapPinIcon, PlusIcon, SearchIcon } fro
 import { ReportStatusBadge } from "../../components/DomainBadges";
 import { Alert } from "../../components/ui/Alert";
 import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
 import { EmptyState, Pagination } from "../../components/ui/Misc";
 import { InlineLoader } from "../../components/ui/Spinner";
 import { useApi } from "../../hooks/useApi";
@@ -40,64 +39,64 @@ export function MyReportsPage() {
     [status, debouncedSearch, page],
   );
 
+  const total = data?.pagination.total ?? 0;
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">
+    <div className="mx-auto flex w-full max-w-md flex-col gap-gutter-md">
+      {/* Section header */}
+      <section className="flex flex-col gap-gutter-sm">
+        <div className="flex items-center justify-between gap-gutter-sm">
+          <span className="rounded-full bg-light-secondary-container px-2.5 py-0.5 font-label text-label-sm uppercase text-light-on-secondary-container">
             {dict.reports.eyebrow}
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-            {dict.reports.title}
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">{dict.reports.subtitle}</p>
-        </div>
-        <Link to="/citizen/report">
-          <Button size="md" className="min-h-[44px]">
+          </span>
+          <Link
+            to="/citizen/report"
+            className="inline-flex items-center gap-1.5 rounded-full bg-light-primary px-4 py-2 font-label text-label-sm text-light-on-primary"
+          >
             <PlusIcon className="h-4 w-4" />
             {dict.reports.newReport}
-          </Button>
-        </Link>
-      </div>
-
-      {/* Filters & search */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter reports by status">
-          {filters.map((filter) => (
-            <button
-              key={filter.value || "all"}
-              type="button"
-              role="tab"
-              aria-selected={status === filter.value}
-              onClick={() => {
-                setStatus(filter.value);
-                setPage(1);
-              }}
-              className={`min-h-[38px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-                status === filter.value
-                  ? "border-brand-700 bg-brand-700 text-white"
-                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              {filter.label}
-            </button>
-          ))}
+          </Link>
         </div>
+        <h1 className="font-headline text-headline-lg text-light-on-surface">{dict.reports.title}</h1>
+        <p className="text-pretty font-body text-body-md text-light-on-surface-variant">{dict.reports.subtitle}</p>
+      </section>
 
-        <div className="relative w-full sm:w-64">
-          <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="search"
-            value={search}
-            onChange={(event) => {
-              setSearch(event.target.value);
+      {/* Filter pills */}
+      <div className="flex flex-wrap items-center gap-gutter-xs" role="group" aria-label="Filter reports by status">
+        {filters.map((filter) => (
+          <button
+            key={filter.value || "all"}
+            type="button"
+            aria-pressed={status === filter.value}
+            onClick={() => {
+              setStatus(filter.value);
               setPage(1);
             }}
-            placeholder={dict.reports.searchPlaceholder}
-            aria-label={dict.reports.searchPlaceholder}
-            className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
-          />
-        </div>
+            className={`rounded-full px-3.5 py-1.5 font-label text-label-sm transition-colors ${
+              status === filter.value
+                ? "bg-light-primary text-light-on-primary"
+                : "border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface-variant hover:text-light-on-surface"
+            }`}
+          >
+            {filter.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Search input */}
+      <div className="relative flex items-center">
+        <SearchIcon className="pointer-events-none absolute left-3.5 h-4 w-4 text-light-outline" />
+        <input
+          type="search"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }}
+          placeholder={dict.reports.searchPlaceholder}
+          aria-label={dict.reports.searchPlaceholder}
+          className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest py-2.5 pl-10 pr-4 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary"
+        />
       </div>
 
       {error && (
@@ -117,27 +116,28 @@ export function MyReportsPage() {
           title={dict.reports.emptyTitle}
           description={status || debouncedSearch ? dict.reports.emptyFiltered : dict.reports.emptyAll}
           action={
-            <Link to="/citizen/report">
-              <Button size="md">
-                <PlusIcon className="h-4 w-4" />
-                {dict.dashboard.reportCta}
-              </Button>
+            <Link
+              to="/citizen/report"
+              className="inline-flex items-center gap-1.5 rounded-full bg-light-primary px-4 py-2 font-label text-label-sm text-light-on-primary"
+            >
+              <PlusIcon className="h-4 w-4" />
+              {dict.dashboard.reportCta}
             </Link>
           }
         />
       ) : (
         <>
-          <ul className="space-y-3">
+          <div className="flex flex-col gap-gutter-md">
             {data.items.map((report) => {
               const thumb = report.thumbnail_url ?? report.images[0]?.redacted_url ?? report.images[0]?.url;
               return (
-                <li
+                <article
                   key={report.id}
-                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-card transition-colors hover:border-brand-300"
+                  className="flex flex-col gap-gutter-md rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm"
                 >
-                  <div className="flex items-start gap-3.5">
+                  <div className="flex items-start gap-gutter-sm">
                     {thumb ? (
-                      <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 sm:h-20 sm:w-20">
+                      <div className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-low">
                         <img
                           src={resolveMediaUrl(thumb)}
                           alt={dict.reports.redactedBadge}
@@ -146,101 +146,118 @@ export function MyReportsPage() {
                         />
                       </div>
                     ) : (
-                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400 sm:h-20 sm:w-20">
+                      <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-md border border-light-outline-variant bg-light-surface-container-low text-light-on-surface-variant">
                         <MapPinIcon className="h-5 w-5" />
                       </div>
                     )}
-
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Link
-                            to={`/citizen/reports/${report.id}`}
-                            className="font-mono text-sm font-semibold text-slate-900 hover:text-brand-700"
-                          >
-                            {report.reference_code}
-                          </Link>
-                          <ReportStatusBadge status={report.status} />
-                          {report.requires_manual_review && (
-                            <Badge tone="warning">{dict.reports.manualReviewTag}</Badge>
-                          )}
-                          {report.ticket?.is_merged && (
-                            <Badge tone="brand">{dict.reports.mergedTag}</Badge>
-                          )}
-                        </div>
-                        <span className="text-xs text-slate-500">
-                          {dict.reports.submitted}: {formatDateTime(report.submitted_at)}
-                        </span>
-                      </div>
-
-                      <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
-                        <div>
-                          <dt className="font-medium text-slate-400">{dict.reports.category}</dt>
-                          <dd className="text-slate-800">
-                            {dict.status.damage[report.damage_type] ?? report.damage_type}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-slate-400">{dict.reports.ticket}</dt>
-                          <dd>
-                            {report.ticket ? (
-                              <Link
-                                to={`/citizen/tickets/${report.ticket.id}`}
-                                className="font-semibold text-brand-700 hover:underline"
-                              >
-                                {report.ticket.ticket_number}
-                              </Link>
-                            ) : (
-                              <span className="text-slate-500">{dict.reports.noTicket}</span>
-                            )}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-slate-400">{dict.reports.location}</dt>
-                          <dd className="truncate text-slate-800">
-                            {report.address_text || formatCoords(report.location)}{" "}
-                            {report.location_verified === false && (
-                              <span className="text-amber-700">({dict.common.unverifiedLocation})</span>
-                            )}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="font-medium text-slate-400">{dict.reports.lastUpdate}</dt>
-                          <dd className="text-slate-800">{formatDateTime(report.updated_at)}</dd>
-                        </div>
-                      </dl>
-
-                      <div className="flex flex-wrap items-center gap-4 pt-1">
-                        <Link
-                          to={`/citizen/reports/${report.id}`}
-                          className="inline-flex items-center gap-0.5 text-xs font-semibold text-brand-700 hover:text-brand-800"
-                        >
-                          {dict.dashboard.viewReport}
-                          <ChevronRightIcon className="h-3.5 w-3.5" />
-                        </Link>
-                        {report.ticket && (
-                          <Link
-                            to={`/citizen/tickets/${report.ticket.id}`}
-                            className="inline-flex items-center gap-0.5 text-xs font-semibold text-slate-700 hover:text-brand-700"
-                          >
-                            {dict.dashboard.trackTicket}
-                            <ChevronRightIcon className="h-3.5 w-3.5" />
-                          </Link>
+                    <div className="flex min-w-0 flex-1 flex-col gap-gutter-xs">
+                      <Link
+                        to={`/citizen/reports/${report.id}`}
+                        className="truncate font-headline text-title-md text-light-on-surface hover:text-light-primary"
+                      >
+                        {report.reference_code}
+                      </Link>
+                      <div className="flex flex-wrap items-center gap-gutter-xs">
+                        <ReportStatusBadge status={report.status} />
+                        {report.requires_manual_review && (
+                          <Badge tone="warning">{dict.reports.manualReviewTag}</Badge>
+                        )}
+                        {report.ticket?.is_merged && (
+                          <Badge tone="brand">{dict.reports.mergedTag}</Badge>
                         )}
                       </div>
+                      <span className="font-label text-label-sm tabular-nums text-light-on-surface-variant">
+                        {dict.reports.submitted}: {formatDateTime(report.submitted_at)}
+                      </span>
                     </div>
                   </div>
-                </li>
+
+                  <dl className="grid grid-cols-2 gap-gutter-sm rounded-md bg-light-surface-container-low p-gutter-sm">
+                    <div className="flex min-w-0 flex-col">
+                      <dt className="font-label text-label-sm text-light-on-surface-variant">
+                        {dict.reports.category}
+                      </dt>
+                      <dd className="font-body text-body-md text-light-on-surface">
+                        {dict.status.damage[report.damage_type] ?? report.damage_type}
+                      </dd>
+                    </div>
+                    <div className="flex min-w-0 flex-col">
+                      <dt className="font-label text-label-sm text-light-on-surface-variant">
+                        {dict.reports.ticket}
+                      </dt>
+                      <dd>
+                        {report.ticket ? (
+                          <Link
+                            to={`/citizen/tickets/${report.ticket.id}`}
+                            className="inline-block max-w-full truncate font-mono text-mono-sm tabular-nums text-light-primary hover:underline"
+                          >
+                            {report.ticket.ticket_number}
+                          </Link>
+                        ) : (
+                          <span className="font-body text-body-md text-light-on-surface-variant">
+                            {dict.reports.noTicket}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                    <div className="flex min-w-0 flex-col">
+                      <dt className="font-label text-label-sm text-light-on-surface-variant">
+                        {dict.reports.location}
+                      </dt>
+                      <dd className="truncate font-mono text-mono-sm tabular-nums text-light-on-surface">
+                        {report.location ? formatCoords(report.location) : report.address_text || "—"}
+                      </dd>
+                      {report.location_verified === false && (
+                        <dd className="font-label text-label-sm text-warning">
+                          {dict.common.unverifiedLocation}
+                        </dd>
+                      )}
+                    </div>
+                    <div className="flex min-w-0 flex-col">
+                      <dt className="font-label text-label-sm text-light-on-surface-variant">
+                        {dict.reports.lastUpdate}
+                      </dt>
+                      <dd className="font-body text-body-md tabular-nums text-light-on-surface">
+                        {formatDateTime(report.updated_at)}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="flex flex-wrap items-center justify-between gap-gutter-sm border-t border-light-outline-variant pt-gutter-xs">
+                    <Link
+                      to={`/citizen/reports/${report.id}`}
+                      className="inline-flex items-center gap-1 font-label text-label-lg text-light-primary"
+                    >
+                      {dict.dashboard.viewReport}
+                      <ChevronRightIcon className="h-4 w-4" />
+                    </Link>
+                    {report.ticket && (
+                      <Link
+                        to={`/citizen/tickets/${report.ticket.id}`}
+                        className="inline-flex items-center gap-1 font-label text-label-lg text-light-tertiary-container"
+                      >
+                        {dict.dashboard.trackTicket}
+                        <ChevronRightIcon className="h-4 w-4" />
+                      </Link>
+                    )}
+                  </div>
+                </article>
               );
             })}
-          </ul>
+          </div>
 
-          <Pagination
-            page={data.pagination.page}
-            pages={data.pagination.pages}
-            total={data.pagination.total}
-            onChange={setPage}
-          />
+          <span className="font-label text-label-sm text-light-on-surface-variant">
+            {total} {total === 1 ? "result" : "results"}
+          </span>
+
+          {data.pagination.pages > 1 && (
+            <Pagination
+              page={data.pagination.page}
+              pages={data.pagination.pages}
+              total={data.pagination.total}
+              onChange={setPage}
+            />
+          )}
         </>
       )}
     </div>

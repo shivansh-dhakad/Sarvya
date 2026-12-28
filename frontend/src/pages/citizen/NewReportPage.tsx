@@ -11,9 +11,6 @@ import { CameraCaptureModal } from "../../components/citizen/CameraCaptureModal"
 import { CitizenMapPicker } from "../../components/citizen/CitizenMapPicker";
 import { Alert } from "../../components/ui/Alert";
 import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { Input, Select, Textarea } from "../../components/ui/Input";
 import { useToast } from "../../hooks/useToast";
 import { useTranslation } from "../../i18n/I18nContext";
 import { getApiErrorMessage } from "../../services/api";
@@ -27,7 +24,6 @@ import {
   savePendingDraft,
   type PendingReportDraft,
 } from "../../utils/draftStore";
-import { formatBytes, formatDateTime } from "../../utils/format";
 import { analyzeImageQuality, type ImageQualityReport } from "../../utils/imageQuality";
 
 type PhotoSlot = "context" | "detail";
@@ -55,6 +51,9 @@ interface FormErrors {
   jurisdiction_id?: string;
   coords?: string;
 }
+
+const FIELD_CLASS =
+  "w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary";
 
 function makeUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -92,7 +91,6 @@ export function NewReportPage() {
   const [locationCapturedAt, setLocationCapturedAt] = useState<string | null>(null);
   const [locating, setLocating] = useState(false);
   const [gpsMessage, setGpsMessage] = useState<{ tone: "info" | "warning" | "success"; text: string } | null>(null);
-  const [showManualMap, setShowManualMap] = useState(true);
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -225,7 +223,6 @@ export function NewReportPage() {
   const requestGps = () => {
     if (!("geolocation" in navigator)) {
       setGpsMessage({ tone: "warning", text: dict.reportForm.gpsDeniedFallback });
-      setShowManualMap(true);
       return;
     }
     setLocating(true);
@@ -247,7 +244,6 @@ export function NewReportPage() {
             tone: "warning",
             text: format(dict.reportForm.gpsPoorAccuracy, { m: acc }),
           });
-          setShowManualMap(true);
         } else {
           setGpsMessage({
             tone: "success",
@@ -258,7 +254,6 @@ export function NewReportPage() {
       () => {
         setLocating(false);
         setGpsMessage({ tone: "warning", text: dict.reportForm.gpsDeniedFallback });
-        setShowManualMap(true);
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
     );
@@ -276,6 +271,14 @@ export function NewReportPage() {
       text: dict.reportForm.manualMapHint,
     });
   };
+
+  // Fetch the location automatically as soon as the first photo is captured or uploaded.
+  useEffect(() => {
+    if (!contextSlot.file && !detailSlot.file) return;
+    if (locationCapturedAt || (latitude !== "" && longitude !== "")) return;
+    requestGps();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contextSlot.file, detailSlot.file]);
 
   const parsedLat = latitude !== "" && !Number.isNaN(Number(latitude)) ? Number(latitude) : null;
   const parsedLng = longitude !== "" && !Number.isNaN(Number(longitude)) ? Number(longitude) : null;
@@ -369,22 +372,22 @@ export function NewReportPage() {
 
   const renderQualityNotes = (slot: PhotoSlotState) => {
     if (slot.checking) {
-      return <p className="text-xs text-slate-500">{dict.reportForm.qualityChecking}</p>;
+      return <p className="text-[11px] text-light-on-surface-variant">{dict.reportForm.qualityChecking}</p>;
     }
     if (!slot.quality) return null;
     if (slot.quality.issues.length === 0) {
       return (
-        <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-          <CheckCircleIcon className="h-4 w-4" />
-          {dict.reportForm.qualityGood} ({slot.quality.width}×{slot.quality.height} px)
+        <p className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+          <CheckCircleIcon className="h-3.5 w-3.5 shrink-0" />
+          {dict.reportForm.qualityGood}
         </p>
       );
     }
     return (
-      <div className="space-y-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+      <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
         {slot.quality.issues.map((issue, idx) => (
-          <div key={`${issue.code}-${idx}`} className="flex items-start gap-2">
-            <WarningIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+          <div key={`${issue.code}-${idx}`} className="flex items-start gap-1.5">
+            <WarningIcon className="mt-0.5 h-3 w-3 shrink-0 text-amber-700" />
             <span>
               {issue.code === "blur" && dict.reportForm.qualityBlur}
               {issue.code === "dark" && dict.reportForm.qualityDark}
@@ -395,7 +398,7 @@ export function NewReportPage() {
             </span>
           </div>
         ))}
-        <p className="border-t border-amber-200 pt-1.5 text-[11px] text-amber-800">
+        <p className="border-t border-amber-200 pt-1 text-[10px] text-amber-800">
           {dict.reportForm.qualityLargeAreaNote}
         </p>
       </div>
@@ -405,22 +408,26 @@ export function NewReportPage() {
   const renderPhotoSlot = (
     slot: PhotoSlot,
     state: PhotoSlotState,
-    title: string,
+    titleShort: string,
     badge: string,
     help: string,
     inputRef: React.RefObject<HTMLInputElement>,
     requiredBadge: boolean,
   ) => (
-    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-            <Badge tone={requiredBadge ? "brand" : "neutral"}>{badge}</Badge>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-600">{help}</p>
-        </div>
+    <div className="flex flex-col gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-2.5">
+      <div className="flex items-center justify-between gap-1">
+        <h3 className="font-title text-label-lg text-light-on-surface">{titleShort}</h3>
+        <span
+          className={`rounded-full px-1.5 py-0.5 font-label text-label-sm ${
+            requiredBadge
+              ? "bg-light-secondary-container text-light-on-secondary-container"
+              : "bg-light-surface-container text-light-on-surface-variant"
+          }`}
+        >
+          {badge}
+        </span>
       </div>
+      <p className="font-label text-label-sm text-light-on-surface-variant">{help}</p>
 
       <input
         ref={inputRef}
@@ -430,56 +437,58 @@ export function NewReportPage() {
         onChange={handleFileChange(slot)}
       />
 
-      {state.error && <Alert tone="error">{state.error}</Alert>}
+      {state.error && <p className="font-label text-label-sm text-light-error">{state.error}</p>}
 
       {state.previewUrl && state.file ? (
-        <div className="space-y-3">
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <img
-              src={state.previewUrl}
-              alt={title}
-              className="max-h-64 w-full object-contain bg-slate-100"
-            />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span className="truncate">
-              {state.file.name} · {formatBytes(state.file.size)}
-            </span>
-            {state.capturedAt && (
-              <span>
-                {dict.reportForm.captureTimestamp}: {formatDateTime(state.capturedAt)}
-              </span>
-            )}
+        <div className="flex flex-col gap-1.5">
+          <div className="overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-lowest">
+            <img src={state.previewUrl} alt={titleShort} className="h-24 w-full object-cover" />
           </div>
           {renderQualityNotes(state)}
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" onClick={() => setCameraSlot(slot)}>
-              <CameraIcon className="h-4 w-4" />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCameraSlot(slot)}
+              className="inline-flex items-center gap-1 rounded-full bg-light-primary px-2.5 py-1 font-label text-label-sm text-light-on-primary"
+            >
+              <CameraIcon className="h-3.5 w-3.5" />
               {dict.reportForm.retake}
-            </Button>
-            <Button size="sm" variant="secondary" onClick={() => inputRef.current?.click()}>
-              {dict.reportForm.uploadGallery}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => clearSlot(slot)}>
+            </button>
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              className="inline-flex items-center rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1 font-label text-label-sm text-light-on-surface"
+            >
+              {dict.reportForm.galleryShort}
+            </button>
+            <button
+              type="button"
+              onClick={() => clearSlot(slot)}
+              className="px-1.5 py-1 font-label text-label-sm text-light-tertiary-container hover:underline"
+            >
               {dict.reportForm.remove}
-            </Button>
+            </button>
           </div>
         </div>
       ) : (
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          <Button size="lg" fullWidth onClick={() => setCameraSlot(slot)} className="min-h-[48px]">
-            <CameraIcon className="h-5 w-5" />
-            {dict.reportForm.openCamera}
-          </Button>
-          <Button
-            size="lg"
-            variant="secondary"
-            fullWidth
-            onClick={() => inputRef.current?.click()}
-            className="min-h-[48px]"
+        <div className="mt-auto flex flex-col gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCameraSlot(slot)}
+            className={`inline-flex w-full items-center justify-center gap-1 rounded-full px-2.5 py-1.5 font-label text-label-sm text-light-on-primary ${
+              requiredBadge ? "bg-light-primary" : "bg-light-primary-container"
+            }`}
           >
-            {dict.reportForm.uploadGallery}
-          </Button>
+            <CameraIcon className="h-4 w-4" />
+            {dict.reportForm.cameraShort}
+          </button>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            className="inline-flex w-full items-center justify-center gap-1 rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1 font-label text-label-sm text-light-on-surface"
+          >
+            {dict.reportForm.galleryShort}
+          </button>
         </div>
       )}
     </div>
@@ -493,116 +502,134 @@ export function NewReportPage() {
     const categories = submittedPrediction?.damage_categories ?? submittedReport.prediction?.damage_categories ?? [];
     const ticket = submittedReport.ticket;
 
+    const rows = [
+      {
+        label: dict.reportForm.reportIdLabel,
+        value: <span className="font-mono text-mono-sm text-light-on-surface">{submittedReport.reference_code}</span>,
+      },
+      {
+        label: dict.reportForm.processingLabel,
+        value: (
+          <Badge tone={processingStatus === "completed" ? "success" : processingStatus === "failed" ? "warning" : "info"}>
+            {dict.status.processing[processingStatus] ?? processingStatus}
+          </Badge>
+        ),
+      },
+      {
+        label: dict.reportForm.predictionLabel,
+        value: (
+          <span className="font-body text-body-md text-light-on-surface">
+            {decision === "damage_detected" && categories.length > 0
+              ? categories.map((code) => dict.status.damage[code as DamageType] ?? code).join(", ")
+              : decision === "no_damage_detected"
+                ? submittedPrediction?.decision_message ?? "No damage detected"
+                : decision === "manual_review"
+                  ? dict.reportForm.manualReviewNeeded
+                  : dict.common.pending}
+          </span>
+        ),
+      },
+      {
+        label: dict.reportForm.manualReviewLabel,
+        value: (
+          <span className="font-body text-body-md text-light-on-surface">
+            {requiresReview ? dict.reportForm.manualReviewNeeded : dict.reportForm.manualReviewNotNeeded}
+          </span>
+        ),
+      },
+      {
+        label: dict.reportForm.mergedLabel,
+        value: (
+          <span className="font-body text-body-md text-light-on-surface">
+            {ticket
+              ? ticket.is_merged
+                ? format(dict.reportForm.mergedYes, { ticket: ticket.ticket_number })
+                : format(dict.reportForm.mergedLinked, { ticket: ticket.ticket_number })
+              : dict.reportForm.mergedNo}
+          </span>
+        ),
+      },
+    ];
+
     return (
-      <div className="mx-auto max-w-2xl space-y-5">
-        <Card>
-          <CardBody className="space-y-5 p-6">
-            <div className="flex items-start gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
-                <CheckCircleIcon className="h-6 w-6" />
-              </div>
-              <div>
-                <h1 className="text-xl font-semibold text-slate-900">{dict.reportForm.submittedTitle}</h1>
-                <p className="mt-1 text-sm text-slate-600">{dict.reportForm.submittedBody}</p>
-              </div>
+      <div className="mx-auto flex w-full max-w-md flex-col gap-gutter-sm">
+        <section className="flex flex-col gap-gutter-md rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+          <div className="flex items-start gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-success-container text-on-success-container">
+              <CheckCircleIcon className="h-6 w-6" />
             </div>
+            <div>
+              <h1 className="font-headline text-headline-md text-light-on-surface">{dict.reportForm.submittedTitle}</h1>
+              <p className="mt-1 font-body text-body-md text-light-on-surface-variant">
+                {dict.reportForm.submittedBody}
+              </p>
+            </div>
+          </div>
 
-            <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50 px-4">
-              <div className="flex items-center justify-between gap-4 py-3 text-sm">
-                <dt className="font-medium text-slate-500">{dict.reportForm.reportIdLabel}</dt>
-                <dd className="font-mono font-semibold text-slate-900">{submittedReport.reference_code}</dd>
+          <dl className="divide-y divide-light-outline-variant rounded-md border border-light-outline-variant bg-light-surface-container-low px-3">
+            {rows.map((row) => (
+              <div key={row.label} className="flex items-center justify-between gap-3 py-3">
+                <dt className="shrink-0 font-label text-label-sm text-light-on-surface-variant">{row.label}</dt>
+                <dd className="min-w-0 text-right">{row.value}</dd>
               </div>
-              <div className="flex items-center justify-between gap-4 py-3 text-sm">
-                <dt className="font-medium text-slate-500">{dict.reportForm.processingLabel}</dt>
-                <dd>
-                  <Badge tone={processingStatus === "completed" ? "success" : processingStatus === "failed" ? "warning" : "info"}>
-                    {dict.status.processing[processingStatus] ?? processingStatus}
-                  </Badge>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4 py-3 text-sm">
-                <dt className="font-medium text-slate-500">{dict.reportForm.predictionLabel}</dt>
-                <dd className="text-right text-slate-900">
-                  {decision === "damage_detected" && categories.length > 0
-                    ? categories.map((code) => dict.status.damage[code as DamageType] ?? code).join(", ")
-                    : decision === "no_damage_detected"
-                      ? submittedPrediction?.decision_message ?? "No damage detected"
-                      : decision === "manual_review"
-                        ? dict.reportForm.manualReviewNeeded
-                        : dict.common.pending}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4 py-3 text-sm">
-                <dt className="font-medium text-slate-500">{dict.reportForm.manualReviewLabel}</dt>
-                <dd className="text-right text-slate-900">
-                  {requiresReview ? dict.reportForm.manualReviewNeeded : dict.reportForm.manualReviewNotNeeded}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4 py-3 text-sm">
-                <dt className="font-medium text-slate-500">{dict.reportForm.mergedLabel}</dt>
-                <dd className="text-right text-slate-900">
-                  {ticket
-                    ? ticket.is_merged
-                      ? format(dict.reportForm.mergedYes, { ticket: ticket.ticket_number })
-                      : format(dict.reportForm.mergedLinked, { ticket: ticket.ticket_number })
-                    : dict.reportForm.mergedNo}
-                </dd>
-              </div>
-            </dl>
+            ))}
+          </dl>
 
-            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
-              <Link to={`/citizen/reports/${submittedReport.id}`} className="sm:flex-1">
-                <Button size="lg" fullWidth>
-                  {dict.reportForm.viewReportDetail}
-                </Button>
-              </Link>
-              {ticket && (
-                <Link to={`/citizen/tickets/${ticket.id}`} className="sm:flex-1">
-                  <Button size="lg" variant="secondary" fullWidth>
-                    {dict.reportForm.trackTicketButton}
-                  </Button>
-                </Link>
-              )}
-              <Button
-                size="lg"
-                variant="secondary"
-                loading={refreshingStatus}
-                onClick={() => void refreshSubmissionStatus(submittedReport.id)}
+          <div className="flex flex-col gap-2">
+            <Link
+              to={`/citizen/reports/${submittedReport.id}`}
+              className="inline-flex items-center justify-center rounded-full bg-light-primary px-4 py-2.5 font-body text-label-lg text-light-on-primary"
+            >
+              {dict.reportForm.viewReportDetail}
+            </Link>
+            {ticket && (
+              <Link
+                to={`/citizen/tickets/${ticket.id}`}
+                className="inline-flex items-center justify-center rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-4 py-2.5 font-body text-label-lg text-light-on-surface"
               >
-                {dict.reportForm.checkStatus}
-              </Button>
-            </div>
+                {dict.reportForm.trackTicketButton}
+              </Link>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setSubmittedReport(null);
-                setSubmittedPrediction(null);
-                setClientUuid(makeUuid());
-                clearSlot("context");
-                clearSlot("detail");
-                setDescription("");
-              }}
-              className="text-sm font-medium text-brand-700 hover:underline"
+              disabled={refreshingStatus}
+              onClick={() => void refreshSubmissionStatus(submittedReport.id)}
+              className="inline-flex items-center justify-center rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-4 py-2.5 font-body text-label-lg text-light-on-surface disabled:opacity-60"
             >
-              {dict.reportForm.submitAnother}
+              {dict.reportForm.checkStatus}
             </button>
-          </CardBody>
-        </Card>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSubmittedReport(null);
+              setSubmittedPrediction(null);
+              setClientUuid(makeUuid());
+              clearSlot("context");
+              clearSlot("detail");
+              setDescription("");
+            }}
+            className="self-start font-label text-label-lg text-light-primary hover:underline"
+          >
+            {dict.reportForm.submitAnother}
+          </button>
+        </section>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">
-          {dict.reportForm.eyebrow}
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-          {dict.reportForm.title}
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">{dict.reportForm.subtitle}</p>
-      </div>
+    <div className="mx-auto flex w-full max-w-md flex-col gap-gutter-sm">
+      {/* Compact header row */}
+      <section className="flex items-center justify-between gap-gutter-sm">
+        <div className="flex flex-col">
+          <h1 className="font-headline text-headline-md text-light-on-surface">{dict.reportForm.title}</h1>
+          <p className="font-label text-label-sm text-light-on-surface-variant">{dict.reportForm.compactSubtitle}</p>
+        </div>
+        <span className="shrink-0 rounded-full bg-light-primary px-2.5 py-1 font-mono text-mono-sm uppercase text-light-on-primary">
+          {dict.reportForm.stepsBadge}
+        </span>
+      </section>
 
       {jurisdictionsError && <Alert tone="error">{jurisdictionsError}</Alert>}
 
@@ -628,130 +655,133 @@ export function NewReportPage() {
       {networkError && (
         <Alert tone="warning">
           <div className="space-y-2">
-            <p className="font-semibold text-slate-900">{dict.reportForm.networkRetryTitle}</p>
+            <p className="font-semibold text-light-on-surface">{dict.reportForm.networkRetryTitle}</p>
             <p className="text-sm">{networkError}</p>
-            <p className="text-xs text-slate-700">{dict.reportForm.networkRetryBody}</p>
-            <Button size="sm" loading={submitting} onClick={() => void performSubmit()}>
+            <p className="text-xs text-light-on-surface-variant">{dict.reportForm.networkRetryBody}</p>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void performSubmit()}
+              className="rounded-full bg-light-primary px-4 py-1.5 font-label text-label-sm text-light-on-primary disabled:opacity-60"
+            >
               {dict.reportForm.retrySubmit}
-            </Button>
+            </button>
           </div>
         </Alert>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
-        {/* STEP 1: Photos & framing guidance */}
-        <Card>
-          <CardHeader title={dict.reportForm.stepPhotos} />
-          <CardBody className="space-y-4">
-            {/* Distance & Safety Guidance */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <h2 className="text-sm font-semibold text-slate-900">{dict.reportForm.framingTitle}</h2>
-              <p className="mt-1 text-sm font-medium text-brand-800">{dict.reportForm.framingDistance}</p>
-              <ul className="mt-2.5 grid gap-1.5 text-xs text-slate-700 sm:grid-cols-2">
-                <li>• {dict.reportForm.tipFullDamage}</li>
-                <li>• {dict.reportForm.tipSurroundingRoad}</li>
-                <li>• {dict.reportForm.tipAvoidCloseUp}</li>
-                <li>• {dict.reportForm.tipAvoidFar}</li>
-                <li>• {dict.reportForm.tipLighting}</li>
-                <li className="font-semibold text-amber-800">• {dict.reportForm.tipNoTraffic}</li>
-              </ul>
-              <p className="mt-2.5 text-[11px] text-slate-500">{dict.reportForm.framingDisclaimer}</p>
-            </div>
+      <form onSubmit={handleSubmit} className="flex flex-col gap-gutter-sm" noValidate>
+        {/* STEP 1: Photos */}
+        <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <h2 className="font-headline text-title-md text-light-on-surface">{dict.reportForm.stepPhotosTitle}</h2>
+            <span className="font-mono text-mono-sm text-light-primary">
+              {format(dict.reportForm.stepCounter, { n: 1 })}
+            </span>
+          </div>
 
-            {errors.contextPhoto && <Alert tone="error">{errors.contextPhoto}</Alert>}
+          <div className="flex items-center gap-2 rounded-md bg-light-primary px-3 py-2">
+            <ShieldIcon className="h-4 w-4 shrink-0 text-light-on-tertiary-container" />
+            <p className="text-pretty font-label text-label-sm text-light-on-primary-container">
+              {dict.reportForm.safetyLead}{" "}
+              <span className="text-light-on-tertiary-container">{dict.reportForm.safetyWarn}</span>
+            </p>
+          </div>
 
+          {errors.contextPhoto && <Alert tone="error">{errors.contextPhoto}</Alert>}
+
+          <div className="grid grid-cols-2 gap-2">
             {renderPhotoSlot(
               "context",
               contextSlot,
-              dict.reportForm.contextPhotoTitle,
-              dict.reportForm.contextPhotoBadge,
-              dict.reportForm.contextPhotoHelp,
+              dict.reportForm.slotContext,
+              dict.reportForm.badgeRequiredShort,
+              dict.reportForm.contextShortHelp,
               contextInputRef,
               true,
             )}
-
             {renderPhotoSlot(
               "detail",
               detailSlot,
-              dict.reportForm.detailPhotoTitle,
-              dict.reportForm.detailPhotoBadge,
-              dict.reportForm.detailPhotoHelp,
+              dict.reportForm.slotDetail,
+              dict.reportForm.badgeOptionalShort,
+              dict.reportForm.detailShortHelp,
               detailInputRef,
               false,
             )}
+          </div>
 
-            {/* Privacy note */}
-            <div className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-white px-3.5 py-3 text-xs text-slate-600">
-              <ShieldIcon className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
-              <div>
-                <p className="font-semibold text-slate-900">{dict.reportForm.privacyNoteTitle}</p>
-                <p className="mt-0.5">{dict.reportForm.privacyNoteBody}</p>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
+          <div className="flex items-center gap-1.5 px-1 text-light-on-surface-variant">
+            <ShieldIcon className="h-4 w-4 shrink-0 text-light-primary" />
+            <span className="font-label text-label-sm">{dict.reportForm.privacyShort}</span>
+          </div>
+        </section>
 
-        {/* STEP 2: Location verification */}
-        <Card>
-          <CardHeader title={dict.reportForm.stepLocation} description={dict.reportForm.locationTitle} />
-          <CardBody className="space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
-              <p className="font-semibold text-slate-900">{dict.reportForm.locationWhyTitle}</p>
-              <p className="mt-0.5">{dict.reportForm.locationWhyBody}</p>
-            </div>
+        {/* STEP 2: Location */}
+        <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <h2 className="font-headline text-title-md text-light-on-surface">{dict.reportForm.stepLocationTitle}</h2>
+            <button
+              type="button"
+              disabled={locating}
+              onClick={requestGps}
+              className="inline-flex items-center gap-1 rounded-full bg-light-secondary-container px-2.5 py-1 font-label text-label-sm text-light-on-secondary-container disabled:opacity-60"
+            >
+              <MapPinIcon className="h-4 w-4" />
+              {locating ? dict.reportForm.locating : dict.reportForm.useGpsShort}
+            </button>
+          </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <Button size="lg" variant="secondary" loading={locating} onClick={requestGps} className="min-h-[48px]">
-                <MapPinIcon className="h-5 w-5" />
-                {locating ? dict.reportForm.locating : dict.reportForm.useGps}
-              </Button>
+          <div className="relative overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-low">
+            <CitizenMapPicker
+              latitude={parsedLat}
+              longitude={parsedLng}
+              accuracyM={gpsAccuracyM}
+              verified={isVerifiedGps}
+              height="120px"
+              onSelect={handleManualPick}
+            />
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest px-2 py-0.5 font-label text-label-sm text-light-on-surface">
+              {dict.reportForm.mapTapHint}
+            </span>
+            <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-light-primary px-2 py-0.5 font-mono text-mono-sm tabular-nums text-light-on-primary">
+              {parsedLat !== null && parsedLng !== null
+                ? `${parsedLat.toFixed(4)}, ${parsedLng.toFixed(4)}`
+                : "—"}
+            </span>
+          </div>
+
+          {(parsedLat !== null && parsedLng !== null) || gpsAccuracyM !== null ? (
+            <div className="flex flex-wrap items-center gap-2">
               {parsedLat !== null && parsedLng !== null && (
                 <Badge tone={isVerifiedGps ? "success" : "warning"}>
                   {isVerifiedGps ? dict.common.verifiedGps : dict.common.unverifiedLocation}
                 </Badge>
               )}
               {gpsAccuracyM !== null && (
-                <span className="text-xs font-medium text-slate-600">
+                <span className="font-label text-label-sm text-light-on-surface-variant">
                   {format(dict.reportForm.gpsAccuracy, { m: gpsAccuracyM })}
                 </span>
               )}
             </div>
+          ) : null}
 
-            {gpsMessage && <Alert tone={gpsMessage.tone}>{gpsMessage.text}</Alert>}
-            {errors.coords && <Alert tone="error">{errors.coords}</Alert>}
+          {gpsMessage && <Alert tone={gpsMessage.tone}>{gpsMessage.text}</Alert>}
+          {errors.coords && <Alert tone="error">{errors.coords}</Alert>}
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-medium text-slate-600">{dict.reportForm.manualMapHint}</p>
-                <button
-                  type="button"
-                  onClick={() => setShowManualMap((v) => !v)}
-                  className="text-xs font-semibold text-brand-700 hover:underline"
-                >
-                  {showManualMap ? dict.common.close : dict.reportForm.manualToggle}
-                </button>
-              </div>
-              {showManualMap && (
-                <CitizenMapPicker
-                  latitude={parsedLat}
-                  longitude={parsedLng}
-                  accuracyM={gpsAccuracyM}
-                  verified={isVerifiedGps}
-                  onSelect={handleManualPick}
-                />
-              )}
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Select
-                label={dict.reportForm.jurisdiction}
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="report-jurisdiction" className="font-label text-label-sm text-light-on-surface">
+                {dict.reportForm.jurisdiction} *
+              </label>
+              <select
+                id="report-jurisdiction"
                 value={jurisdictionId}
                 onChange={(event) => {
                   setJurisdictionId(event.target.value);
                   setErrors((curr) => ({ ...curr, jurisdiction_id: undefined }));
                 }}
-                error={errors.jurisdiction_id}
-                required
+                className={FIELD_CLASS}
               >
                 <option value="">{dict.reportForm.selectJurisdiction}</option>
                 {jurisdictions.map((item) => (
@@ -759,69 +789,101 @@ export function NewReportPage() {
                     {item.name} ({item.code})
                   </option>
                 ))}
-              </Select>
-              <Input
-                label={dict.reportForm.addressLabel}
-                placeholder={dict.reportForm.addressPlaceholder}
+              </select>
+              {errors.jurisdiction_id && (
+                <p className="font-label text-label-sm text-light-error">{errors.jurisdiction_id}</p>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="report-address" className="font-label text-label-sm text-light-on-surface">
+                {dict.reportForm.addressLabel}
+              </label>
+              <input
+                id="report-address"
+                type="text"
                 value={address}
                 onChange={(event) => setAddress(event.target.value)}
                 maxLength={255}
+                placeholder={dict.reportForm.addressPlaceholder}
+                className={FIELD_CLASS}
               />
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Input
-                label={dict.reportForm.latitude}
-                inputMode="decimal"
-                placeholder="12.971600"
-                value={latitude}
-                onChange={(event) => {
-                  setLatitude(event.target.value);
-                  setLocationSource("manual");
-                  setGpsAccuracyM(null);
-                }}
-              />
-              <Input
-                label={dict.reportForm.longitude}
-                inputMode="decimal"
-                placeholder="77.594600"
-                value={longitude}
-                onChange={(event) => {
-                  setLongitude(event.target.value);
-                  setLocationSource("manual");
-                  setGpsAccuracyM(null);
-                }}
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="report-lat" className="font-label text-label-sm text-light-on-surface">
+                  {dict.reportForm.latitude}
+                </label>
+                <input
+                  id="report-lat"
+                  inputMode="decimal"
+                  placeholder="12.971600"
+                  value={latitude}
+                  onChange={(event) => {
+                    setLatitude(event.target.value);
+                    setLocationSource("manual");
+                    setGpsAccuracyM(null);
+                  }}
+                  className={FIELD_CLASS}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor="report-lng" className="font-label text-label-sm text-light-on-surface">
+                  {dict.reportForm.longitude}
+                </label>
+                <input
+                  id="report-lng"
+                  inputMode="decimal"
+                  placeholder="77.594600"
+                  value={longitude}
+                  onChange={(event) => {
+                    setLongitude(event.target.value);
+                    setLocationSource("manual");
+                    setGpsAccuracyM(null);
+                  }}
+                  className={FIELD_CLASS}
+                />
+              </div>
             </div>
+          </div>
+        </section>
 
-            {locationCapturedAt && (
-              <p className="text-xs text-slate-500">
-                {dict.reportForm.captureTimestamp}: {formatDateTime(locationCapturedAt)}
-              </p>
-            )}
-          </CardBody>
-        </Card>
+        {/* STEP 3: Details & submit */}
+        <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <h2 className="font-headline text-title-md text-light-on-surface">{dict.reportForm.stepDetailsTitle}</h2>
+            <span className="font-mono text-mono-sm text-light-on-surface-variant">{dict.common.optional}</span>
+          </div>
 
-        {/* STEP 3: Optional details */}
-        <Card>
-          <CardHeader title={dict.reportForm.stepDetails} />
-          <CardBody className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Select
-                label={dict.reportForm.damageTypeLabel}
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="report-damage" className="font-label text-label-sm text-light-on-surface">
+                {dict.reportForm.damageTypeLabel}
+              </label>
+              <select
+                id="report-damage"
                 value={damageType}
                 onChange={(event) => setDamageType(event.target.value as DamageType)}
+                className={FIELD_CLASS}
               >
                 {(["unknown", "D00", "D10", "D20", "D40"] as const).map((code) => (
                   <option key={code} value={code}>
                     {dict.status.damage[code]}
                   </option>
                 ))}
-              </Select>
-              <Select
-                label={dict.reportForm.severityLabel}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="report-severity" className="font-label text-label-sm text-light-on-surface">
+                {dict.reportForm.severityLabel}
+              </label>
+              <select
+                id="report-severity"
                 value={severity}
                 onChange={(event) => setSeverity(event.target.value as SeverityLevel | "")}
+                className={FIELD_CLASS}
               >
                 <option value="">{dict.reportForm.notSure}</option>
                 {(["low", "medium", "high", "critical"] as const).map((level) => (
@@ -829,34 +891,42 @@ export function NewReportPage() {
                     {dict.status.severity[level]}
                   </option>
                 ))}
-              </Select>
+              </select>
             </div>
-            <Textarea
-              label={dict.reportForm.descriptionLabel}
-              placeholder={dict.reportForm.descriptionPlaceholder}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              hint={dict.reportForm.descriptionHint}
-              maxLength={2000}
-            />
-          </CardBody>
-        </Card>
 
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <Button type="submit" size="lg" loading={submitting} fullWidth className="min-h-[50px] sm:w-auto sm:px-8">
-            {submitting ? dict.reportForm.submittingButton : dict.reportForm.submitButton}
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="lg"
-            onClick={() => navigate("/citizen")}
-            fullWidth
-            className="min-h-[50px] sm:w-auto"
-          >
-            {dict.common.cancel}
-          </Button>
-        </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="report-notes" className="font-label text-label-sm text-light-on-surface">
+                {dict.reportForm.descriptionLabel}
+              </label>
+              <textarea
+                id="report-notes"
+                rows={2}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                maxLength={2000}
+                placeholder={dict.reportForm.descriptionPlaceholder}
+                className="w-full rounded-lg border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => navigate("/citizen")}
+              className="inline-flex items-center justify-center rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-4 py-2 font-body text-label-lg text-light-on-surface"
+            >
+              {dict.common.cancel}
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center justify-center rounded-full bg-light-primary px-4 py-2 font-body text-label-lg text-light-on-primary disabled:opacity-60"
+            >
+              {submitting ? dict.reportForm.submittingButton : dict.reportForm.submitButton}
+            </button>
+          </div>
+        </section>
       </form>
 
       <CameraCaptureModal

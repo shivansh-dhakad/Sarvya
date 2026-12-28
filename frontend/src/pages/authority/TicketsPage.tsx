@@ -1,244 +1,367 @@
-import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
-import { PlusIcon, SearchIcon, TicketIcon } from "../../components/Icons";
-import { PriorityBadge, TicketStatusBadge } from "../../components/DomainBadges";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Alert } from "../../components/ui/Alert";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { Input, Select, Textarea } from "../../components/ui/Input";
-import { EmptyState, PageHeader, Pagination } from "../../components/ui/Misc";
+import { EmptyState, Pagination } from "../../components/ui/Misc";
 import { InlineLoader } from "../../components/ui/Spinner";
-import { TBody, TD, TH, THead, TR, Table } from "../../components/ui/Table";
+import { TicketIcon } from "../../components/Icons";
 import { useApi } from "../../hooks/useApi";
+import { useAuth } from "../../hooks/useAuth";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
-import { useToast } from "../../hooks/useToast";
-import { getApiErrorMessage } from "../../services/api";
-import { ticketsService } from "../../services/tickets.service";
-import { DAMAGE_TYPE_OPTIONS, PRIORITY_LABELS, TICKET_STATUS_LABELS } from "../../utils/constants";
-import { formatDateTime } from "../../utils/format";
-import type { TicketPriority, TicketStatus } from "../../types";
+import { dashboardService } from "../../services/dashboard.service";
+import { ticketsService, type TicketListParams } from "../../services/tickets.service";
+import {
+  DAMAGE_TYPE_LABELS,
+  PRIORITY_LABELS,
+  SEVERITY_LABELS,
+  TICKET_STATUS_LABELS,
+} from "../../utils/constants";
+import { formatDuration } from "../../utils/format";
+import type { DamageType, TicketPriority, TicketStatus, TicketSummary } from "../../types";
 
-interface NewTicketErrors {
-  title?: string;
-  latitude?: string;
-  longitude?: string;
+const SORT_OPTIONS: { value: string; label: string }[] = [
+  { value: "priority", label: "Priority: Highest first" },
+  { value: "severity", label: "Severity: Highest first" },
+  { value: "pending", label: "SLA / Pending: Longest first" },
+  { value: "reports", label: "Reports: Most first" },
+  { value: "status", label: "Status" },
+  { value: "created", label: "Created date" },
+];
+
+function priorityPill(priority: TicketPriority): { code: string; classes: string } {
+  if (priority === "critical") {
+    return { code: "P1", classes: "bg-light-error-container text-light-on-error-container" };
+  }
+  if (priority === "high") {
+    return { code: "P2", classes: "bg-warning-container text-on-warning-container" };
+  }
+  if (priority === "medium") {
+    return { code: "P3", classes: "bg-light-secondary-container text-light-on-secondary-container" };
+  }
+  return { code: "P4", classes: "bg-light-surface-container text-light-on-surface-variant" };
+}
+
+function statusPillClasses(status: TicketStatus): string {
+  if (status === "in_progress" || status === "resolved") {
+    return "bg-success-container text-on-success-container";
+  }
+  if (status === "assigned" || status === "triaged") {
+    return "bg-warning-container text-on-warning-container";
+  }
+  if (status === "rejected") {
+    return "bg-light-error-container text-light-on-error-container";
+  }
+  if (status === "closed") {
+    return "bg-light-surface-container text-light-on-surface-variant";
+  }
+  return "bg-light-secondary-container text-light-on-secondary-container";
+}
+
+function formatSlaLeft(ticket: TicketSummary): { text: string; tone: string } {
+  if (ticket.is_overdue) {
+    return { text: "Overdue", tone: "text-light-error" };
+  }
+  if (ticket.sla_due_at) {
+    const diffMs = new Date(ticket.sla_due_at).getTime() - Date.now();
+    if (!Number.isNaN(diffMs)) {
+      if (diffMs <= 0) return { text: "Overdue", tone: "text-light-error" };
+      const mins = Math.round(diffMs / 60000);
+      if (mins < 60) return { text: `${mins}m`, tone: "text-light-error" };
+      const hours = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      if (hours < 4) {
+        return { text: `${hours}h ${remMins}m`, tone: "text-light-tertiary-container" };
+      }
+      if (hours < 24) {
+        return { text: `${hours}h ${remMins.toString().padStart(2, "0")}m`, tone: "text-light-on-surface" };
+      }
+      return { text: `${Math.floor(hours / 24)}d ${hours % 24}h`, tone: "text-light-on-surface-variant" };
+    }
+  }
+  return { text: formatDuration(ticket.pending_duration_hours), tone: "text-light-on-surface-variant" };
 }
 
 export function TicketsPage() {
   const navigate = useNavigate();
-  const { success, error: toastError } = useToast();
-
+  const { user } = useAuth();
   const [searchInput, setSearchInput] = useState("");
   const search = useDebouncedValue(searchInput.trim());
   const [status, setStatus] = useState("");
   const [priority, setPriority] = useState("");
+  const [damageType, setDamageType] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [ward, setWard] = useState("");
+  const [sort, setSort] = useState("priority");
+  const [order, setOrder] = useState<"desc" | "asc">("desc");
   const [page, setPage] = useState(1);
 
-  const [showNew, setShowNew] = useState(false);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [damageType, setDamageType] = useState("unknown");
-  const [ticketPriority, setTicketPriority] = useState("");
-  const [verifiedSeverity, setVerifiedSeverity] = useState("");
-  const [latitude, setLatitude] = useState("");
-  const [longitude, setLongitude] = useState("");
-  const [errors, setErrors] = useState<NewTicketErrors>({});
-  const [creating, setCreating] = useState(false);
+  const ownWard = user?.jurisdiction ?? null;
+
+  const params: TicketListParams = {
+    page,
+    per_page: 15,
+    search: search || undefined,
+    status: status || undefined,
+    priority: priority || undefined,
+    damage_type: damageType || undefined,
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+    ward: ward || undefined,
+    sort,
+    order,
+  };
 
   const { data, loading, error, reload } = useApi(
-    () =>
-      ticketsService.list({
-        page,
-        per_page: 12,
-        search: search || undefined,
-        status: status || undefined,
-        priority: priority || undefined,
-      }),
-    [page, search, status, priority],
+    () => ticketsService.list(params),
+    [page, search, status, priority, damageType, dateFrom, dateTo, ward, sort, order],
   );
+  const { data: dashData, reload: reloadDash } = useApi(() => dashboardService.authority(), []);
+
+  useEffect(() => {
+    const onRealtime = () => {
+      reload();
+      reloadDash();
+    };
+    window.addEventListener("authority:realtime", onRealtime);
+    return () => window.removeEventListener("authority:realtime", onRealtime);
+  }, [reload, reloadDash]);
 
   const resetFilters = () => {
     setSearchInput("");
     setStatus("");
     setPriority("");
+    setDamageType("");
+    setDateFrom("");
+    setDateTo("");
+    setWard("");
     setPage(1);
   };
 
-  const createTicket = async (event: FormEvent) => {
-    event.preventDefault();
-    const next: NewTicketErrors = {};
-    if (title.trim().length < 3) next.title = "Use at least 3 characters.";
-    const lat = Number(latitude);
-    const lng = Number(longitude);
-    if (latitude === "" || Number.isNaN(lat) || lat < -90 || lat > 90) next.latitude = "Latitude must be between -90 and 90.";
-    if (longitude === "" || Number.isNaN(lng) || lng < -180 || lng > 180) next.longitude = "Longitude must be between -180 and 180.";
-    setErrors(next);
-    if (Object.keys(next).length > 0) return;
-    setCreating(true);
-    try {
-      const ticket = await ticketsService.create({
-        title: title.trim(),
-        description: description.trim() || undefined,
-        damage_type: damageType,
-        priority: ticketPriority || undefined,
-        verified_severity: verifiedSeverity || undefined,
-        latitude: Number(latitude),
-        longitude: Number(longitude),
-      });
-      success(`Ticket ${ticket.ticket_number} created.`);
-      navigate(`/authority/tickets/${ticket.id}`);
-    } catch (err) {
-      toastError(getApiErrorMessage(err, "Could not create the ticket."));
-    } finally {
-      setCreating(false);
+  const applySort = (field: string) => {
+    if (sort === field) {
+      setOrder((current) => (current === "desc" ? "asc" : "desc"));
+    } else {
+      setSort(field);
+      setOrder("desc");
     }
+    setPage(1);
   };
 
+  const sortIndicator = (field: string) => (sort === field ? (order === "desc" ? " ↓" : " ↑") : "");
+
+  const hasFilters = Boolean(searchInput || status || priority || damageType || dateFrom || dateTo || ward);
+  const summary = dashData?.summary;
+  const openCount = summary?.total_active_tickets ?? summary?.open_tickets ?? data?.pagination.total ?? 0;
+  const criticalCount = summary?.critical_tickets ?? 0;
+  const overdueCount = summary?.overdue_tickets ?? 0;
+  const unassignedCount = summary?.awaiting_assignment ?? 0;
+  const visibleItems = data?.items ?? [];
+
+  const headerSubtitle = useMemo(() => {
+    if (ownWard) return `${ownWard.name} (${ownWard.code})`;
+    return "All assigned wards";
+  }, [ownWard]);
+
   return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow="Maintenance"
-        title="Ticket queue"
-        description="Triage, assign and resolve maintenance tickets in your jurisdiction."
-        actions={
-          <Button variant={showNew ? "secondary" : "primary"} onClick={() => setShowNew((value) => !value)}>
-            <PlusIcon className="h-4 w-4" />
-            {showNew ? "Close form" : "New ticket"}
-          </Button>
-        }
-      />
+    <div className="flex flex-col gap-gutter-md">
+      {/* Dark-Teal Command Header + Inline KPI Strip */}
+      <section className="flex flex-col gap-gutter-md rounded-lg bg-light-primary p-gutter-md text-light-on-primary shadow-sm md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-light-primary-container px-2 py-0.5 font-mono text-mono-sm uppercase text-light-on-primary">
+              MAINTENANCE
+            </span>
+            <span className="font-label text-label-sm text-light-on-primary-container">{headerSubtitle}</span>
+          </div>
+          <h1 className="font-headline text-headline-lg text-light-on-primary">Priority queue</h1>
+          <p className="font-body text-body-md text-light-on-primary-container">
+            Ranked by repair priority score, severity, and pending duration.
+          </p>
+        </div>
 
-      {showNew && (
-        <Card>
-          <CardHeader title="Create a ticket manually" description="Use this for damage found during inspection. To link citizen reports, open a report and choose “Create ticket from report”." />
-          <CardBody>
-            <form onSubmit={createTicket} className="space-y-4" noValidate>
-              <Input
-                label="Title"
-                placeholder="Example: Repair pothole on Main Road"
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                error={errors.title}
-                maxLength={200}
-                required
-              />
-              <Textarea
-                label="Description"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                maxLength={5000}
-                rows={3}
-              />
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Select label="Damage type" value={damageType} onChange={(event) => setDamageType(event.target.value)}>
-                  {DAMAGE_TYPE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </Select>
-                <Select label="Priority" value={ticketPriority} onChange={(event) => setTicketPriority(event.target.value)}>
-                  <option value="">Automatic (scoring model)</option>
-                  {(Object.keys(PRIORITY_LABELS) as TicketPriority[]).map((value) => (
-                    <option key={value} value={value}>
-                      {PRIORITY_LABELS[value]}
-                    </option>
-                  ))}
-                </Select>
-                <Select label="Verified severity" value={verifiedSeverity} onChange={(event) => setVerifiedSeverity(event.target.value)}>
-                  <option value="">Not verified yet</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="critical">Critical</option>
-                </Select>
-              </div>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Input
-                  label="Latitude"
-                  inputMode="decimal"
-                  placeholder="12.971600"
-                  value={latitude}
-                  onChange={(event) => setLatitude(event.target.value)}
-                  error={errors.latitude}
-                  required
-                />
-                <Input
-                  label="Longitude"
-                  inputMode="decimal"
-                  placeholder="77.594600"
-                  value={longitude}
-                  onChange={(event) => setLongitude(event.target.value)}
-                  error={errors.longitude}
-                  required
-                />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button type="submit" loading={creating}>
-                  Create ticket
-                </Button>
-                <Button type="button" variant="secondary" onClick={() => setShowNew(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </CardBody>
-        </Card>
-      )}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col rounded-md bg-light-primary-container px-3 py-2">
+            <span className="font-label text-label-sm text-light-on-primary-container">Open tickets</span>
+            <span className="font-headline text-headline-md tabular-nums text-light-on-primary">{openCount}</span>
+          </div>
+          <div className="flex flex-col rounded-md bg-light-primary-container px-3 py-2">
+            <span className="font-label text-label-sm text-light-on-primary-container">P1 Critical</span>
+            <span className="font-headline text-headline-md tabular-nums text-light-on-tertiary-container">
+              {criticalCount}
+            </span>
+          </div>
+          <div className="flex flex-col rounded-md bg-light-primary-container px-3 py-2">
+            <span className="font-label text-label-sm text-light-on-primary-container">Overdue SLA</span>
+            <span className="font-headline text-headline-md tabular-nums text-light-on-primary">{overdueCount}</span>
+          </div>
+          <div className="flex flex-col rounded-md bg-light-primary-container px-3 py-2">
+            <span className="font-label text-label-sm text-light-on-primary-container">Unassigned</span>
+            <span className="font-headline text-headline-md tabular-nums text-light-on-primary">{unassignedCount}</span>
+          </div>
+          <Link
+            to="/authority/map"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-warning-container px-4 py-2 font-label text-label-lg text-on-warning-container transition-opacity hover:opacity-90"
+          >
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">map</span>
+            <span>View on map</span>
+          </Link>
+        </div>
+      </section>
 
-      <Card>
-        <CardBody className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-[1fr_200px_200px_auto]">
-            <div className="relative">
-              <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={searchInput}
+      {/* Compact Filter Toolbar */}
+      <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-6">
+          <div className="relative flex items-center lg:col-span-2">
+            <span
+              className="material-symbols-outlined pointer-events-none absolute left-3 text-title-md text-light-on-surface-variant"
+              aria-hidden="true"
+            >
+              search
+            </span>
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(event) => {
+                setSearchInput(event.target.value);
+                setPage(1);
+              }}
+              placeholder="Search ticket ID or road..."
+              aria-label="Search tickets"
+              className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-low py-1.5 pl-9 pr-3 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
+            />
+          </div>
+
+          <select
+            aria-label="Priority filter"
+            value={priority}
+            onChange={(event) => {
+              setPriority(event.target.value);
+              setPage(1);
+            }}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
+          >
+            <option value="">All priorities</option>
+            {(Object.keys(PRIORITY_LABELS) as TicketPriority[]).map((value) => (
+              <option key={value} value={value}>
+                {PRIORITY_LABELS[value]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Status filter"
+            value={status}
+            onChange={(event) => {
+              setStatus(event.target.value);
+              setPage(1);
+            }}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
+          >
+            <option value="">All statuses</option>
+            {(Object.keys(TICKET_STATUS_LABELS) as TicketStatus[]).map((value) => (
+              <option key={value} value={value}>
+                {TICKET_STATUS_LABELS[value]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Damage category filter"
+            value={damageType}
+            onChange={(event) => {
+              setDamageType(event.target.value);
+              setPage(1);
+            }}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
+          >
+            <option value="">All categories</option>
+            {(Object.keys(DAMAGE_TYPE_LABELS) as DamageType[]).map((value) => (
+              <option key={value} value={value}>
+                {DAMAGE_TYPE_LABELS[value]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Sort order"
+            value={sort}
+            onChange={(event) => {
+              setSort(event.target.value);
+              setPage(1);
+            }}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
+          >
+            {SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-light-outline-variant pt-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-label text-label-sm text-light-on-surface-variant">Date range:</span>
+            <input
+              type="date"
+              aria-label="From date"
+              value={dateFrom}
+              onChange={(event) => {
+                setDateFrom(event.target.value);
+                setPage(1);
+              }}
+              className="rounded-full border border-light-outline-variant bg-light-surface-container-low px-2.5 py-1 font-mono text-mono-sm text-light-on-surface"
+            />
+            <span className="font-label text-label-sm text-light-on-surface-variant">to</span>
+            <input
+              type="date"
+              aria-label="To date"
+              value={dateTo}
+              onChange={(event) => {
+                setDateTo(event.target.value);
+                setPage(1);
+              }}
+              className="rounded-full border border-light-outline-variant bg-light-surface-container-low px-2.5 py-1 font-mono text-mono-sm text-light-on-surface"
+            />
+            {ownWard && (
+              <select
+                aria-label="Filter by ward"
+                value={ward}
                 onChange={(event) => {
-                  setSearchInput(event.target.value);
+                  setWard(event.target.value);
                   setPage(1);
                 }}
-                placeholder="Search ticket number or title"
-                aria-label="Search tickets"
-                className="block h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 shadow-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
-              />
-            </div>
-            <Select
-              aria-label="Filter by status"
-              value={status}
-              onChange={(event) => {
-                setStatus(event.target.value);
+                className="rounded-full border border-light-outline-variant bg-light-surface-container-low px-2.5 py-1 font-label text-label-sm text-light-on-surface"
+              >
+                <option value="">All wards</option>
+                <option value={ownWard.id}>{ownWard.name}</option>
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setOrder((current) => (current === "desc" ? "asc" : "desc"));
                 setPage(1);
               }}
+              className="rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1 font-label text-label-sm text-light-on-surface-variant hover:bg-light-surface-container-low"
             >
-              <option value="">All statuses</option>
-              {(Object.keys(TICKET_STATUS_LABELS) as TicketStatus[]).map((value) => (
-                <option key={value} value={value}>
-                  {TICKET_STATUS_LABELS[value]}
-                </option>
-              ))}
-            </Select>
-            <Select
-              aria-label="Filter by priority"
-              value={priority}
-              onChange={(event) => {
-                setPriority(event.target.value);
-                setPage(1);
-              }}
-            >
-              <option value="">All priorities</option>
-              {(Object.keys(PRIORITY_LABELS) as TicketPriority[]).map((value) => (
-                <option key={value} value={value}>
-                  {PRIORITY_LABELS[value]}
-                </option>
-              ))}
-            </Select>
-            <Button variant="ghost" onClick={resetFilters}>
-              Reset
-            </Button>
+              {order === "desc" ? "Desc ↓" : "Asc ↑"}
+            </button>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="font-label text-label-sm text-light-primary hover:underline"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
-        </CardBody>
-      </Card>
+          <span className="font-label text-label-sm text-light-on-surface-variant">
+            {data?.pagination.total ?? 0} ticket{(data?.pagination.total ?? 0) === 1 ? "" : "s"} matched
+          </span>
+        </div>
+      </section>
 
       {error && (
         <Alert tone="error">
@@ -249,54 +372,208 @@ export function TicketsPage() {
         </Alert>
       )}
 
-      {loading ? (
-        <InlineLoader label="Loading tickets…" />
-      ) : !data || data.items.length === 0 ? (
-        <EmptyState
-          icon={<TicketIcon className="h-5 w-5" />}
-          title="No tickets found"
-          description="Adjust the filters, or create a ticket from a citizen report."
+      {/* Priority Queue Data Table */}
+      <section className="flex flex-col overflow-hidden rounded-lg border border-light-outline-variant bg-light-surface-container-lowest shadow-sm">
+        {loading ? (
+          <div className="p-6">
+            <InlineLoader label="Loading priority queue…" />
+          </div>
+        ) : !data || visibleItems.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={<TicketIcon className="h-5 w-5" />}
+              title="No tickets found"
+              description="Adjust the filters, or open citizen reports to create a ticket."
+            />
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b border-light-outline-variant bg-light-surface-container-low">
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      Ticket ID
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      Road / Location
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      <button
+                        type="button"
+                        onClick={() => applySort("severity")}
+                        className="uppercase hover:text-light-on-surface"
+                      >
+                        Damage &amp; Severity{sortIndicator("severity")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-primary">
+                      <button
+                        type="button"
+                        onClick={() => applySort("priority")}
+                        className="uppercase hover:underline"
+                      >
+                        Priority{sortIndicator("priority")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      <button
+                        type="button"
+                        onClick={() => applySort("reports")}
+                        className="uppercase hover:text-light-on-surface"
+                      >
+                        Reports{sortIndicator("reports")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      <button
+                        type="button"
+                        onClick={() => applySort("pending")}
+                        className="uppercase hover:text-light-on-surface"
+                      >
+                        SLA Left{sortIndicator("pending")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      Team
+                    </th>
+                    <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">
+                      <button
+                        type="button"
+                        onClick={() => applySort("status")}
+                        className="uppercase hover:text-light-on-surface"
+                      >
+                        Status{sortIndicator("status")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 text-right font-label text-label-sm uppercase text-light-on-surface-variant">
+                      Action
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-light-outline-variant">
+                  {visibleItems.map((ticket) => {
+                    const pill = priorityPill(ticket.priority);
+                    const sla = formatSlaLeft(ticket);
+                    const teamName = ticket.team?.name ?? ticket.assignee?.full_name ?? null;
+                    const actionLabel =
+                      ticket.priority === "critical" && !teamName
+                        ? "Inspect"
+                        : ticket.status === "in_progress"
+                          ? "Track"
+                          : ticket.status === "open"
+                            ? "Verify"
+                            : "View";
+                    const isPrimaryAction = actionLabel === "Inspect";
+
+                    return (
+                      <tr
+                        key={ticket.id}
+                        onClick={() => navigate(`/authority/tickets/${ticket.id}`)}
+                        className="cursor-pointer transition-colors hover:bg-light-surface-container-low"
+                      >
+                        <td className="whitespace-nowrap px-3 py-3 font-mono text-mono-sm tabular-nums text-light-on-surface">
+                          <div className="flex flex-col">
+                            <span>{ticket.ticket_number}</span>
+                            {ticket.is_overdue && (
+                              <span className="font-label text-[11px] font-bold text-light-error">Overdue</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="max-w-[220px] px-3 py-3">
+                          <div className="flex flex-col">
+                            <span className="truncate font-title text-label-lg text-light-on-surface">
+                              {ticket.title}
+                            </span>
+                            <span className="truncate font-label text-label-sm text-light-on-surface-variant">
+                              {ticket.road_segment?.name ?? ticket.jurisdiction?.name ?? "Location not recorded"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3">
+                          <div className="flex flex-col">
+                            <span className="font-label text-label-sm text-light-on-surface">
+                              {DAMAGE_TYPE_LABELS[ticket.damage_type] ?? ticket.damage_type}
+                            </span>
+                            <span className="font-mono text-mono-sm text-light-on-surface-variant">
+                              {ticket.verified_severity
+                                ? SEVERITY_LABELS[ticket.verified_severity]
+                                : "Needs verify"}
+                              {ticket.severity_score != null ? ` · ${ticket.severity_score}` : ""}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`rounded-full px-2 py-0.5 font-label text-label-sm ${pill.classes}`}>
+                              {pill.code}
+                            </span>
+                            <span className="font-mono text-mono-sm tabular-nums text-light-on-surface">
+                              {ticket.priority_score != null ? ticket.priority_score.toFixed(1) : "—"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 font-mono text-mono-sm tabular-nums text-light-on-surface">
+                          {ticket.unique_reporter_count ?? 0} ({ticket.report_count} total)
+                        </td>
+                        <td className={`whitespace-nowrap px-3 py-3 font-mono text-mono-sm tabular-nums ${sla.tone}`}>
+                          {sla.text}
+                        </td>
+                        <td
+                          className={`whitespace-nowrap px-3 py-3 font-label text-label-sm ${
+                            teamName ? "text-light-on-surface" : "text-light-error"
+                          }`}
+                        >
+                          {teamName ?? "Unassigned"}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-label text-label-sm ${statusPillClasses(ticket.status)}`}
+                          >
+                            {TICKET_STATUS_LABELS[ticket.status]}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                          <Link
+                            to={`/authority/tickets/${ticket.id}`}
+                            className={
+                              isPrimaryAction
+                                ? "inline-flex items-center gap-1 rounded-full bg-light-primary px-3 py-1 font-label text-label-sm text-light-on-primary transition-opacity hover:opacity-90"
+                                : "inline-flex items-center gap-1 rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container"
+                            }
+                          >
+                            {actionLabel}
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-light-outline-variant bg-light-surface-container-low px-3 py-2">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                Showing {visibleItems.length} of {data.pagination.total} tickets · SLA tiers: P1 (&lt;4h) · P2 (&lt;24h) · P3 (&lt;72h)
+              </span>
+              <Link
+                to="/authority/teams"
+                className="font-label text-label-sm text-light-primary hover:underline"
+              >
+                Manage repair teams →
+              </Link>
+            </div>
+          </>
+        )}
+      </section>
+
+      {data && data.pagination.pages > 1 && (
+        <Pagination
+          page={data.pagination.page}
+          pages={data.pagination.pages}
+          total={data.pagination.total}
+          onChange={setPage}
         />
-      ) : (
-        <>
-          <Table>
-            <THead>
-              <TR>
-                <TH>Ticket</TH>
-                <TH>Title</TH>
-                <TH>Priority</TH>
-                <TH>Status</TH>
-                <TH>Reports</TH>
-                <TH>Assignee</TH>
-                <TH>Created</TH>
-              </TR>
-            </THead>
-            <TBody>
-              {data.items.map((ticket) => (
-                <TR key={ticket.id} onClick={() => navigate(`/authority/tickets/${ticket.id}`)}>
-                  <TD className="whitespace-nowrap font-semibold text-slate-900">{ticket.ticket_number}</TD>
-                  <TD className="max-w-[320px]">
-                    <p className="truncate font-medium text-slate-800">{ticket.title}</p>
-                    <p className="truncate text-xs text-slate-500">
-                      {ticket.road_segment?.name ?? ticket.jurisdiction?.name ?? "—"}
-                      {ticket.priority_score != null ? ` · score ${ticket.priority_score}` : ""}
-                    </p>
-                  </TD>
-                  <TD>
-                    <PriorityBadge priority={ticket.priority} />
-                  </TD>
-                  <TD>
-                    <TicketStatusBadge status={ticket.status} />
-                  </TD>
-                  <TD>{ticket.report_count}</TD>
-                  <TD className="whitespace-nowrap">{ticket.assignee ? ticket.assignee.full_name : <span className="text-slate-400">Unassigned</span>}</TD>
-                  <TD className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(ticket.created_at)}</TD>
-                </TR>
-              ))}
-            </TBody>
-          </Table>
-          <Pagination page={data.pagination.page} pages={data.pagination.pages} total={data.pagination.total} onChange={setPage} />
-        </>
       )}
     </div>
   );

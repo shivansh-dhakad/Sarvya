@@ -384,6 +384,31 @@ export interface TicketSummary {
   created_at: string;
   updated_at: string;
   assignee: UserSummary | null;
+  team?: RepairTeamSummary | null;
+  expected_completion_at?: string | null;
+  pending_duration_hours?: number | null;
+  pending_duration_days?: number | null;
+  is_overdue?: boolean;
+  severity_score?: number | null;
+}
+
+export interface RepairTeamSummary {
+  id: string;
+  name: string;
+  jurisdiction_id: string;
+  lead_user_id: string | null;
+}
+
+export interface RepairTeam extends RepairTeamSummary {
+  jurisdiction: JurisdictionSummary | null;
+  contact_name: string | null;
+  contact_phone: string | null;
+  contact_email: string | null;
+  specializations: string[];
+  lead_user: UserSummary | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface TicketAssignment {
@@ -393,6 +418,10 @@ export interface TicketAssignment {
   assignee: UserSummary | null;
   assigned_by: string | null;
   assigner: UserSummary | null;
+  team_id?: string | null;
+  team?: RepairTeam | null;
+  expected_completion_at?: string | null;
+  reason?: string | null;
   status: AssignmentStatus;
   notes: string | null;
   assigned_at: string;
@@ -436,12 +465,63 @@ export interface TicketReportEntry {
   damage_type: DamageType;
   severity_claim: SeverityLevel | null;
   description: string | null;
+  address_text?: string | null;
+  gps_accuracy_m?: number | null;
+  captured_at?: string | null;
+  location_source?: string;
+  location_verified?: boolean;
+  processing_status?: ReportProcessingStatus;
+  requires_manual_review?: boolean;
   location: GeoPoint | null;
   submitted_at: string;
   reporter: UserSummary | null;
   images: ReportImage[];
   is_primary: boolean;
   linked_at: string;
+  prediction?: {
+    id?: string;
+    status: string | null;
+    decision: PredictionDecision | null;
+    decision_message: string | null;
+    detected_damage: boolean | null;
+    detected_damage_type: string | null;
+    damage_categories: string[];
+    class_labels: string[];
+    confidence_scores: number[];
+    bounding_boxes: BoundingBox[];
+    model_versions: Record<string, unknown>;
+    ensemble_metadata: Record<string, unknown>;
+    requires_manual_review: boolean;
+    annotated_preview_url: string | null;
+    inference_duration_ms: number | null;
+    decision_reasons?: { code: string; message: string }[];
+    image_quality_warnings?: ImageQualityWarning[];
+    image_width?: number | null;
+    image_height?: number | null;
+  } | null;
+  distance_from_ticket_m?: number | null;
+}
+
+export interface TicketHotspotLink {
+  id: string;
+  name: string;
+  status: string | null;
+  risk_score: number | null;
+  jurisdiction_id: string | null;
+  severity?: string;
+  distance_m?: number | null;
+  radius_m?: number | null;
+}
+
+export interface TicketInvestigationNote {
+  id: string;
+  ticket_id: string;
+  report_id: string | null;
+  author_id: string | null;
+  author: UserSummary | null;
+  note_type: "finding" | "note" | "inspection_request" | string;
+  body: string;
+  created_at: string;
 }
 
 export interface Ticket extends TicketSummary {
@@ -454,6 +534,10 @@ export interface Ticket extends TicketSummary {
   assignments: TicketAssignment[];
   status_history: StatusHistoryEntry[];
   evidence: RepairEvidence[];
+  feedback?: CitizenFeedbackItem[];
+  hotspots?: TicketHotspotLink[];
+  investigation_notes?: TicketInvestigationNote[];
+  audit_history?: AuditLogEntry[];
 }
 
 export interface Notification {
@@ -664,11 +748,18 @@ export interface AuthoritySummary {
   total_tickets: number;
   open_tickets: number;
   critical_tickets: number;
+  high_priority_tickets?: number;
   resolved_tickets: number;
   pending_reports: number;
   active_hotspots: number;
   team_members: number;
   unread_notifications: number;
+  total_active_tickets?: number;
+  pending_verification?: number;
+  awaiting_assignment?: number;
+  repairs_in_progress?: number;
+  completed_repairs?: number;
+  overdue_tickets?: number;
 }
 
 export interface MapPoint {
@@ -679,14 +770,119 @@ export interface MapPoint {
   priority: TicketPriority;
   priority_score: number | null;
   location: GeoPoint;
+  damage_type?: DamageType;
+  report_count?: number;
+  unique_reporter_count?: number;
+  created_at?: string;
+  jurisdiction?: JurisdictionSummary | null;
+  road_segment?: RoadSegmentSummary | null;
+}
+
+export interface WardDamageRow {
+  ward_id: string;
+  ward_name: string;
+  code: string;
+  total: number;
+  active: number;
+  critical: number;
+  completed: number;
+}
+
+export interface CompletionTrendPoint {
+  period: string;
+  completed: number;
+}
+
+export interface ResolutionDurationData {
+  average_days: number | null;
+  sample_size: number;
+  by_damage_type: { damage_type: string; average_days: number; count: number }[];
 }
 
 export interface AuthorityDashboardData {
   summary: AuthoritySummary;
   tickets_by_status: Record<string, number>;
   tickets_by_priority: Record<string, number>;
+  tickets_by_damage_category?: Record<string, number>;
+  ward_wise_damage?: WardDamageRow[];
+  repair_completion_trends?: CompletionTrendPoint[];
+  resolution_duration?: ResolutionDurationData;
   recent_tickets: TicketSummary[];
   map_points: MapPoint[];
+}
+
+export interface AuthorityMapTicket {
+  id: string;
+  ticket_number: string;
+  title: string;
+  status: TicketStatus;
+  priority: TicketPriority;
+  priority_score: number | null;
+  damage_type: DamageType;
+  verified_severity: SeverityLevel | null;
+  report_count: number;
+  unique_reporter_count: number;
+  created_at: string;
+  location: GeoPoint;
+  jurisdiction: JurisdictionSummary | null;
+  road_segment: RoadSegmentSummary | null;
+  assignee: UserSummary | null;
+  team: RepairTeamSummary | null;
+}
+
+export interface AuthorityMapData {
+  tickets: AuthorityMapTicket[];
+  hotspots: Hotspot[];
+  road_segments: RoadSegment[];
+  jurisdictions: Jurisdiction[];
+}
+
+export interface InvestigationReport extends TicketReportEntry {
+  duplicate_signals: { code: string; message: string }[];
+  duplicate_suspicion: boolean;
+}
+
+export interface TicketInvestigation {
+  ticket: {
+    id: string;
+    ticket_number: string;
+    title: string;
+    description: string | null;
+    status: TicketStatus;
+    priority: TicketPriority;
+    priority_score: number | null;
+    severity_score: number | null;
+    verified_severity: SeverityLevel | null;
+    damage_type: DamageType;
+    jurisdiction: JurisdictionSummary | null;
+    road_segment: RoadSegmentSummary | null;
+    location: GeoPoint | null;
+    report_count: number;
+    unique_reporter_count: number;
+    created_at: string;
+  };
+  reports: InvestigationReport[];
+  hotspots: TicketHotspotLink[];
+  findings: TicketInvestigationNote[];
+  history: StatusHistoryEntry[];
+  audit_history: AuditLogEntry[];
+  suspect_duplicates: { reference_code: string; report_id: string; reasons: string[] }[];
+  duplicate_policy: string;
+}
+
+export interface AuthorityRealtimeEvent {
+  id: string;
+  seq: number;
+  type: string;
+  jurisdiction_id: string;
+  title: string;
+  body: string | null;
+  entity_type: string | null;
+  entity_id: string | null;
+  ticket_id?: string | null;
+  ticket_number?: string | null;
+  metadata?: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface AdminDashboardData {

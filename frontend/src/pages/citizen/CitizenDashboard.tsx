@@ -1,30 +1,54 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  CameraIcon,
   CheckCircleIcon,
-  ChevronRightIcon,
   ClipboardIcon,
   HistoryIcon,
-  MapPinIcon,
-  ShieldIcon,
+  InfoIcon,
   TicketIcon,
+  WrenchIcon,
 } from "../../components/Icons";
 import { MapPanel, type MapMarker } from "../../components/MapPanel";
-import { ReportStatusBadge } from "../../components/DomainBadges";
 import { Alert } from "../../components/ui/Alert";
-import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { EmptyState, StatCard } from "../../components/ui/Misc";
-import { InlineLoader } from "../../components/ui/Spinner";
+import { Spinner } from "../../components/ui/Spinner";
 import { useApi } from "../../hooks/useApi";
 import { useAuth } from "../../hooks/useAuth";
 import { useTranslation } from "../../i18n/I18nContext";
-import { resolveMediaUrl } from "../../services/api";
 import { dashboardService } from "../../services/dashboard.service";
+import type { Report, TicketRef, TicketStatus } from "../../types";
 import { clearPendingDraft, loadPendingDraft, type PendingReportDraft } from "../../utils/draftStore";
-import { formatDateTime } from "../../utils/format";
+
+const ACTIVE_TICKET_STATUSES: TicketStatus[] = ["open", "triaged", "assigned", "in_progress"];
+
+/** Number of completed stages for the 4-stage pipeline: Captured, Verified, Assigned, Repaired. */
+function completedStages(status: TicketStatus | undefined): number {
+  switch (status) {
+    case "open":
+      return 1;
+    case "triaged":
+      return 2;
+    case "assigned":
+    case "in_progress":
+      return 2;
+    case "resolved":
+    case "closed":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+type StageState = "done" | "current" | "pending";
+
+function stageStates(status: TicketStatus | undefined): StageState[] {
+  const count = completedStages(status);
+  return [0, 1, 2, 3].map((index) => {
+    if (count >= 4 || count > index) return "done";
+    if (count === index) return "current";
+    return "pending";
+  });
+}
 
 export function CitizenDashboard() {
   const { user } = useAuth();
@@ -38,6 +62,10 @@ export function CitizenDashboard() {
 
   const summary = data?.summary;
   const firstName = user?.full_name.split(" ")[0] ?? "there";
+  const wardName =
+    user?.jurisdiction?.name ??
+    data?.recent_reports.find((report) => report.jurisdiction)?.jurisdiction?.name ??
+    dict.dashboard.defaultWard;
 
   const mapMarkers: MapMarker[] = (data?.map_reports ?? []).map((item) => ({
     id: item.id,
@@ -56,43 +84,82 @@ export function CitizenDashboard() {
     href: item.ticket_id ? `/citizen/tickets/${item.ticket_id}` : `/citizen/reports/${item.id}`,
   }));
 
+  // Prefer a report whose ticket is still active; otherwise show the latest linked ticket.
+  const ticketReports = (data?.recent_reports ?? []).filter(
+    (report): report is Report & { ticket: TicketRef } => report.ticket !== null,
+  );
+  const liveReport =
+    ticketReports.find((report) => ACTIVE_TICKET_STATUSES.includes(report.ticket.status)) ?? ticketReports[0] ?? null;
+  const liveTicket = liveReport?.ticket ?? null;
+  const liveActive = liveTicket ? ACTIVE_TICKET_STATUSES.includes(liveTicket.status) : false;
+  const livePlace = liveReport
+    ? liveReport.road_segment?.name ||
+      liveReport.address_text ||
+      liveReport.jurisdiction?.name ||
+      wardName
+    : "";
+
+  const metrics = [
+    {
+      key: "submitted",
+      label: dict.dashboard.statTotal,
+      value: summary?.total_reports ?? 0,
+      hint: dict.dashboard.statTotalHint,
+      icon: <ClipboardIcon className="h-4 w-4" />,
+      iconClass: "bg-light-secondary-container text-light-on-secondary-container",
+      valueClass: "text-light-primary",
+    },
+    {
+      key: "review",
+      label: dict.dashboard.statReview,
+      value: summary?.under_review_reports ?? 0,
+      hint: dict.dashboard.statReviewHint,
+      icon: <HistoryIcon className="h-4 w-4" />,
+      iconClass: "bg-light-surface-container text-light-on-surface-variant",
+      valueClass: "text-light-on-surface",
+    },
+    {
+      key: "active",
+      label: dict.dashboard.statActive,
+      value: summary?.active_tickets ?? 0,
+      hint: dict.dashboard.statActiveHint,
+      icon: <TicketIcon className="h-4 w-4" />,
+      iconClass: "bg-warning-container text-on-warning-container",
+      valueClass: "text-light-tertiary-container",
+    },
+    {
+      key: "resolved",
+      label: dict.dashboard.statResolved,
+      value: summary?.resolved_reports ?? 0,
+      hint: dict.dashboard.statResolvedHint,
+      icon: <CheckCircleIcon className="h-4 w-4" />,
+      iconClass: "bg-success-container text-on-success-container",
+      valueClass: "text-success",
+    },
+  ];
+
+  const stages = stageStates(liveTicket?.status);
+  const stageLabels = [
+    dict.dashboard.stageCaptured,
+    dict.dashboard.stageVerified,
+    dict.dashboard.stageAssigned,
+    dict.dashboard.stageRepaired,
+  ];
+
   const handleDiscardDraft = async () => {
     await clearPendingDraft();
     setDraft(null);
   };
 
   return (
-    <div className="space-y-6">
-      {/* Welcome & primary action */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-card sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">
-              {dict.dashboard.eyebrow}
-            </p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
-              {format(dict.dashboard.greeting, { name: firstName })}
-            </h1>
-            <p className="mt-1 max-w-xl text-sm text-slate-600">{dict.dashboard.subtitle}</p>
-          </div>
-          <Link to="/citizen/report" className="shrink-0">
-            <Button size="lg" fullWidth className="min-h-[48px] px-6 sm:w-auto">
-              <CameraIcon className="h-5 w-5" />
-              {dict.dashboard.reportCta}
-            </Button>
-          </Link>
-        </div>
-      </section>
-
+    <div className="mx-auto flex w-full max-w-md flex-col gap-gutter-sm">
       {/* Pending interrupted submission banner */}
       {draft && (
         <Alert tone="warning">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="font-semibold text-slate-900">{dict.dashboard.pendingDraftTitle}</p>
-              <p className="mt-0.5 text-sm text-slate-700">{dict.dashboard.pendingDraftBody}</p>
-            </div>
-            <div className="flex shrink-0 gap-2">
+          <div>
+            <p className="font-semibold text-slate-900">{dict.dashboard.pendingDraftTitle}</p>
+            <p className="mt-0.5 text-sm text-slate-700">{dict.dashboard.pendingDraftBody}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
               <Link to="/citizen/report">
                 <Button size="sm">{dict.dashboard.pendingDraftRetry}</Button>
               </Link>
@@ -113,162 +180,203 @@ export function CitizenDashboard() {
         </Alert>
       )}
 
-      {/* 4 required KPI cards */}
-      <section className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4" aria-label="Report summary">
-        <StatCard
-          label={dict.dashboard.statTotal}
-          value={summary?.total_reports ?? 0}
-          loading={loading}
-          icon={<ClipboardIcon className="h-5 w-5" />}
-        />
-        <StatCard
-          label={dict.dashboard.statReview}
-          value={summary?.under_review_reports ?? 0}
-          loading={loading}
-          icon={<HistoryIcon className="h-5 w-5" />}
-        />
-        <StatCard
-          label={dict.dashboard.statActive}
-          value={summary?.active_tickets ?? 0}
-          loading={loading}
-          icon={<TicketIcon className="h-5 w-5" />}
-        />
-        <StatCard
-          label={dict.dashboard.statResolved}
-          value={summary?.resolved_reports ?? 0}
-          loading={loading}
-          icon={<CheckCircleIcon className="h-5 w-5" />}
-        />
+      {/* Compact welcome & ward pulse banner */}
+      <section className="flex items-center justify-between gap-gutter-sm rounded-lg bg-light-primary p-3.5 text-light-on-primary shadow-sm">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-label text-label-sm text-light-on-primary-container">
+            {format(dict.dashboard.contextCitizen, { ward: wardName })}
+          </span>
+          <h1 className="font-headline text-headline-md text-light-on-primary">
+            {format(dict.dashboard.greeting, { name: firstName })}
+          </h1>
+        </div>
+        <div className="flex shrink-0 flex-col items-end gap-0.5">
+          <span className="rounded-full bg-light-primary-container px-2 py-0.5 font-mono text-mono-sm text-light-on-primary">
+            {format(dict.dashboard.bannerActive, { count: summary?.active_tickets ?? 0 })}
+          </span>
+          <span className="font-label text-label-sm text-light-on-primary-container">
+            {format(dict.dashboard.bannerResolved, { count: summary?.resolved_reports ?? 0 })}
+          </span>
+        </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-5">
-        {/* Recent activity */}
-        <Card className="lg:col-span-3">
-          <CardHeader
-            title={dict.dashboard.recentTitle}
-            description={dict.dashboard.recentDescription}
-            action={
-              <Link to="/citizen/reports" className="text-sm font-medium text-brand-700 hover:text-brand-800">
-                {dict.common.viewAll}
-              </Link>
-            }
-          />
-          <CardBody>
-            {loading ? (
-              <InlineLoader label={dict.common.loading} />
-            ) : !data || data.recent_reports.length === 0 ? (
-              <EmptyState
-                icon={<ClipboardIcon className="h-5 w-5" />}
-                title={dict.dashboard.noReportsTitle}
-                description={dict.dashboard.noReportsBody}
-                action={
-                  <Link to="/citizen/report">
-                    <Button size="md">
-                      <CameraIcon className="h-4 w-4" />
-                      {dict.dashboard.reportCta}
-                    </Button>
-                  </Link>
-                }
-              />
-            ) : (
-              <ul className="divide-y divide-slate-100">
-                {data.recent_reports.map((report) => {
-                  const thumb = report.thumbnail_url ?? report.images[0]?.redacted_url ?? report.images[0]?.url;
-                  return (
-                    <li key={report.id} className="py-3 first:pt-0 last:pb-0">
-                      <div className="flex items-start gap-3">
-                        {thumb ? (
-                          <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-                            <img
-                              src={resolveMediaUrl(thumb)}
-                              alt={report.reference_code}
-                              className="h-full w-full object-cover"
-                              loading="lazy"
-                            />
-                            <span
-                              className="sr-only"
-                            >
-                              {dict.common.privacyProtected}
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-400">
-                            <MapPinIcon className="h-5 w-5" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Link
-                              to={`/citizen/reports/${report.id}`}
-                              className="text-sm font-semibold text-slate-900 hover:text-brand-700"
-                            >
-                              {report.reference_code}
-                            </Link>
-                            <ReportStatusBadge status={report.status} />
-                            {report.ticket?.is_merged && (
-                              <Badge tone="brand">{dict.dashboard.mergedBadge}</Badge>
-                            )}
-                          </div>
-                          <p className="mt-1 line-clamp-1 text-sm text-slate-600">
-                            {report.description || dict.reportDetail.noDescription}
-                          </p>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                            <span>{dict.status.damage[report.damage_type] ?? report.damage_type}</span>
-                            <span>{formatDateTime(report.submitted_at)}</span>
-                            {report.location_verified === false && (
-                              <span className="font-medium text-amber-700">{dict.common.unverifiedLocation}</span>
-                            )}
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-3">
-                            <Link
-                              to={`/citizen/reports/${report.id}`}
-                              className="inline-flex items-center gap-0.5 text-xs font-semibold text-brand-700 hover:text-brand-800"
-                            >
-                              {dict.dashboard.viewReport}
-                              <ChevronRightIcon className="h-3.5 w-3.5" />
-                            </Link>
-                            {report.ticket && (
-                              <Link
-                                to={`/citizen/tickets/${report.ticket.id}`}
-                                className="inline-flex items-center gap-0.5 text-xs font-semibold text-slate-700 hover:text-brand-700"
-                              >
-                                {dict.dashboard.trackTicket}: {report.ticket.ticket_number}
-                                <ChevronRightIcon className="h-3.5 w-3.5" />
-                              </Link>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </CardBody>
-        </Card>
-
-        {/* Small map preview of citizen's own reports */}
-        <Card className="lg:col-span-2">
-          <CardHeader
-            title={dict.dashboard.mapTitle}
-            description={dict.dashboard.mapDescription}
-          />
-          <CardBody className="space-y-3">
-            {mapMarkers.length > 0 ? (
-              <MapPanel markers={mapMarkers} height="260px" />
-            ) : (
-              <div className="flex h-[220px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 text-center">
-                <MapPinIcon className="mb-2 h-6 w-6 text-slate-400" />
-                <p className="text-sm text-slate-600">{dict.dashboard.mapEmpty}</p>
-              </div>
-            )}
-            <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              <ShieldIcon className="mt-0.5 h-4 w-4 shrink-0 text-brand-700" />
-              <span>{dict.reportDetail.evidenceNote}</span>
+      {/* 2x2 metrics grid */}
+      <section aria-label="Report summary" className="grid grid-cols-2 gap-gutter-sm">
+        {metrics.map((metric) => (
+          <div
+            key={metric.key}
+            className="flex items-center justify-between gap-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm"
+          >
+            <div className="flex min-w-0 flex-col">
+              <span className="font-label text-label-sm uppercase text-light-on-surface-variant">{metric.label}</span>
+              <span className={`font-headline text-headline-lg tabular-nums ${metric.valueClass}`}>
+                {loading ? <Spinner className="h-5 w-5 text-light-on-surface-variant" /> : metric.value}
+              </span>
+              <span className="font-label text-label-sm text-light-on-surface-variant">{metric.hint}</span>
             </div>
-          </CardBody>
-        </Card>
-      </div>
+            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${metric.iconClass}`}>
+              {metric.icon}
+            </div>
+          </div>
+        ))}
+      </section>
+
+      {/* Live pipeline tracker (active ticket progress) */}
+      <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h2 className="font-headline text-title-md text-light-on-surface">{dict.dashboard.liveTitle}</h2>
+            {liveTicket && (
+              <span
+                className={`rounded-full px-2 py-0.5 font-mono text-mono-sm ${
+                  liveActive
+                    ? "bg-warning-container text-on-warning-container"
+                    : "bg-success-container text-on-success-container"
+                }`}
+              >
+                {liveTicket.ticket_number}
+              </span>
+            )}
+          </div>
+          {liveTicket && liveReport && (
+            <Link
+              to={`/citizen/tickets/${liveTicket.id}`}
+              className="shrink-0 font-label text-label-sm text-light-primary hover:underline"
+            >
+              {dict.dashboard.details}
+            </Link>
+          )}
+        </div>
+
+        {!liveTicket || !liveReport ? (
+          <div className="flex flex-col gap-1 rounded-md border border-light-outline-variant bg-light-surface-container-low px-3 py-2.5">
+            <span className="font-title text-label-lg text-light-on-surface">
+              {loading ? dict.common.loading : dict.dashboard.noActiveTicketTitle}
+            </span>
+            {!loading && (
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                {dict.dashboard.noActiveTicketBody}
+              </span>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* 4-stage pipeline bar */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {stages.map((state, index) => (
+                <div key={stageLabels[index]} className="flex flex-col gap-1">
+                  <div
+                    className={`h-1.5 rounded-full ${
+                      state === "done"
+                        ? "bg-light-primary"
+                        : state === "current"
+                          ? "bg-light-tertiary-container"
+                          : "bg-light-surface-container"
+                    }`}
+                  />
+                  <span
+                    className={`font-label text-label-sm ${
+                      state === "done"
+                        ? "text-light-primary"
+                        : state === "current"
+                          ? "text-light-tertiary-container"
+                          : "text-light-on-surface-variant"
+                    }`}
+                  >
+                    {stageLabels[index]}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low px-3 py-2">
+              <div className="flex min-w-0 flex-col">
+                <span className="font-title text-label-lg text-light-on-surface">
+                  {livePlace} ·{" "}
+                  {format(dict.dashboard.priorityTag, {
+                    level: dict.status.severity[liveTicket.priority] ?? liveTicket.priority,
+                  })}
+                </span>
+                <span className="font-label text-label-sm text-light-on-surface-variant">
+                  {liveReport.ticket.report_count && liveReport.ticket.report_count > 1
+                    ? format(dict.dashboard.ticketMerged, { count: liveReport.ticket.report_count })
+                    : format(dict.dashboard.ticketSource, { ref: liveReport.reference_code })}
+                </span>
+              </div>
+              <WrenchIcon className="h-4 w-4 shrink-0 text-light-tertiary-container" />
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Ward road health & map */}
+      <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-headline text-title-md text-light-on-surface">
+            {format(dict.dashboard.roadHealthTitle, { ward: wardName })}
+          </h2>
+          <span className="font-label text-label-sm text-light-on-surface-variant">{dict.dashboard.liveMap}</span>
+        </div>
+
+        <div className="relative overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-low">
+          {mapMarkers.length > 0 ? (
+            <MapPanel
+              markers={mapMarkers}
+              height="144px"
+              scrollWheelZoom={false}
+              className="rounded-none border-0"
+            />
+          ) : (
+            <div className="flex h-36 flex-col items-center justify-center px-4 text-center">
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                {dict.dashboard.mapEmpty}
+              </span>
+            </div>
+          )}
+          <span className="absolute bottom-2 left-2 rounded border border-light-outline-variant bg-light-surface-container-lowest px-2 py-0.5 font-mono text-mono-sm tabular-nums text-light-on-surface">
+            {format(dict.dashboard.mapPins, { count: mapMarkers.length })}
+          </span>
+          <span className="absolute bottom-2 right-2 rounded bg-warning-container px-2 py-0.5 font-mono text-mono-sm tabular-nums text-on-warning-container">
+            {format(dict.dashboard.mapActive, { count: summary?.active_tickets ?? 0 })}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-0.5">
+          <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {dict.dashboard.tilePins}
+            </span>
+            <span className="font-headline text-title-md tabular-nums text-light-on-surface">
+              {loading ? "…" : mapMarkers.length}
+            </span>
+          </div>
+          <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {dict.dashboard.tileResolved}
+            </span>
+            <span className="font-headline text-title-md tabular-nums text-success">
+              {loading ? "…" : (summary?.resolved_reports ?? 0)}
+            </span>
+          </div>
+          <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+            <span className="font-label text-label-sm text-light-on-surface-variant">
+              {dict.dashboard.tileAiModel}
+            </span>
+            <span className="font-headline text-title-md text-light-primary">{dict.dashboard.aiClasses}</span>
+          </div>
+        </div>
+      </section>
+
+      {/* How reports move (pipeline info strip) */}
+      <section className="flex items-start gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low p-3">
+        <InfoIcon className="mt-0.5 h-4 w-4 shrink-0 text-light-primary" />
+        <div className="flex flex-col gap-0.5">
+          <span className="font-title text-label-lg text-light-on-surface">{dict.dashboard.howTitle}</span>
+          <p className="text-pretty font-label text-label-sm text-light-on-surface-variant">
+            {dict.dashboard.howBody}
+          </p>
+        </div>
+      </section>
     </div>
   );
 }

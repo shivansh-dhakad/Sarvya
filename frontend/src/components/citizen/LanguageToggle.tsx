@@ -21,7 +21,7 @@ export function LanguageToggle({ className = "" }: { className?: string }) {
 
   return (
     <div
-      className={`inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold ${className}`}
+      className={`inline-flex items-center rounded-full border border-light-outline-variant bg-light-surface-container-low p-0.5 ${className}`}
       role="group"
       aria-label={dict.nav.language}
     >
@@ -29,8 +29,10 @@ export function LanguageToggle({ className = "" }: { className?: string }) {
         type="button"
         onClick={() => change("en")}
         aria-pressed={language === "en"}
-        className={`min-h-[32px] rounded-md px-2.5 transition-colors ${
-          language === "en" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+        className={`min-h-[28px] rounded-full px-2 py-0.5 font-label text-label-sm transition-colors ${
+          language === "en"
+            ? "bg-light-surface-container-lowest text-light-on-surface shadow-sm"
+            : "text-light-on-surface-variant hover:text-light-on-surface"
         }`}
       >
         EN
@@ -39,8 +41,10 @@ export function LanguageToggle({ className = "" }: { className?: string }) {
         type="button"
         onClick={() => change("hi")}
         aria-pressed={language === "hi"}
-        className={`min-h-[32px] rounded-md px-2.5 transition-colors ${
-          language === "hi" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+        className={`min-h-[28px] rounded-full px-2 py-0.5 font-label text-label-sm transition-colors ${
+          language === "hi"
+            ? "bg-light-surface-container-lowest text-light-on-surface shadow-sm"
+            : "text-light-on-surface-variant hover:text-light-on-surface"
         }`}
       >
         हि

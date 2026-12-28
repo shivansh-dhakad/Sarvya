@@ -1,5 +1,5 @@
 import { api, unwrap, unwrapPaged } from "./api";
-import type { ApiEnvelope, Paged, PriorityExplanation, Ticket, TicketSummary, TicketTrackingData } from "../types";
+import type { ApiEnvelope, Paged, PriorityExplanation, Ticket, TicketInvestigation, TicketInvestigationNote, TicketSummary, TicketTrackingData } from "../types";
 import { buildQuery } from "../utils/format";
 
 export interface TicketListParams {
@@ -7,7 +7,13 @@ export interface TicketListParams {
   per_page?: number;
   status?: string;
   priority?: string;
+  damage_type?: string;
   jurisdiction_id?: string;
+  ward?: string;
+  date_from?: string;
+  date_to?: string;
+  sort?: string;
+  order?: string;
   search?: string;
 }
 
@@ -46,8 +52,29 @@ export const ticketsService = {
   async assign(id: string, assigneeId: string, notes?: string): Promise<Ticket> {
     return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${id}/assignments`, { assignee_id: assigneeId, notes }));
   },
-  async updateAssignment(ticketId: string, assignmentId: string, status: string): Promise<Ticket> {
-    return unwrap(api.patch<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/assignments/${assignmentId}`, { status }));
+  async updateAssignment(ticketId: string, assignmentId: string, status: string, reason?: string): Promise<Ticket> {
+    return unwrap(api.patch<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/assignments/${assignmentId}`, { status, reason }));
+  },
+  async assignTeam(
+    id: string,
+    payload: { team_id?: string; assignee_id?: string; expected_completion_date?: string; notes?: string; reason?: string },
+  ): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${id}/assignments`, payload));
+  },
+  async investigation(id: string): Promise<TicketInvestigation> {
+    return unwrap(api.get<ApiEnvelope<TicketInvestigation>>(`/tickets/${id}/investigation`));
+  },
+  async addInvestigationNote(
+    id: string,
+    payload: { note_type: "finding" | "note" | "inspection_request"; body: string; report_id?: string },
+  ): Promise<TicketInvestigationNote> {
+    return unwrap(api.post<ApiEnvelope<TicketInvestigationNote>>(`/tickets/${id}/investigation/notes`, payload));
+  },
+  async reviewReport(ticketId: string, reportId: string, decision: "approve" | "reject", reason?: string): Promise<TicketInvestigation> {
+    return unwrap(api.post<ApiEnvelope<TicketInvestigation>>(`/tickets/${ticketId}/reports/${reportId}/review`, { decision, reason }));
+  },
+  async escalate(id: string, reason: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${id}/escalate`, { reason }));
   },
   async addEvidence(ticketId: string, file: File, evidenceType: string, note?: string): Promise<void> {
     const form = new FormData();

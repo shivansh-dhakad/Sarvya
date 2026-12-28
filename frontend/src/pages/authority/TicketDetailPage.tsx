@@ -1,25 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { CameraIcon, CheckCircleIcon, WrenchIcon } from "../../components/Icons";
 import {
   AssignmentStatusBadge,
-  DetailRow,
   PriorityBadge,
-  SeverityBadge,
-  TicketStatusBadge,
 } from "../../components/DomainBadges";
+import { PredictionDetails } from "../../components/authority/PredictionDetails";
 import { Alert } from "../../components/ui/Alert";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { Input, Select, Textarea } from "../../components/ui/Input";
 import { InlineLoader } from "../../components/ui/Spinner";
 import { useApi } from "../../hooks/useApi";
-import { useAuth } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { getApiErrorMessage, resolveMediaUrl } from "../../services/api";
-import { reportsService } from "../../services/reports.service";
+import { teamsService, usersService } from "../../services/admin.service";
 import { ticketsService } from "../../services/tickets.service";
-import { usersService } from "../../services/admin.service";
 import {
   DAMAGE_TYPE_LABELS,
   DAMAGE_TYPE_OPTIONS,
@@ -29,12 +21,56 @@ import {
   TICKET_STATUS_LABELS,
   TICKET_STATUS_TRANSITIONS,
 } from "../../utils/constants";
-import { formatCoords, formatDateTime } from "../../utils/format";
-import type { EvidenceType, SeverityLevel, TicketPriority, TicketStatus, UserSummary } from "../../types";
+import { formatCoords, formatDateTime, formatDuration, labelize } from "../../utils/format";
+import type {
+  AuditLogEntry,
+  DamageType,
+  EvidenceType,
+  RepairTeam,
+  SeverityLevel,
+  TicketPriority,
+  TicketStatus,
+  UserSummary,
+} from "../../types";
+
+function auditSummary(entry: AuditLogEntry): string {
+  const details = entry.details ?? {};
+  if (details.changes && typeof details.changes === "object") {
+    const parts = Object.entries(details.changes as Record<string, { from?: unknown; to?: unknown }>).map(
+      ([field, change]) => `${field.replace(/_/g, " ")}: ${String(change.from ?? "—")} → ${String(change.to ?? "—")}`,
+    );
+    if (parts.length > 0) return parts.join("; ");
+  }
+  if (typeof details.reason === "string" && details.reason) return details.reason;
+  if (typeof details.body === "string" && details.body) return details.body;
+  if (typeof details.changed_fields === "string") return details.changed_fields;
+  if (Array.isArray(details.changed_fields)) return `Changed: ${(details.changed_fields as string[]).join(", ")}`;
+  const keys = Object.keys(details).filter((key) => details[key] != null && details[key] !== "");
+  if (keys.length === 0) return "";
+  return keys
+    .slice(0, 3)
+    .map((key) => `${key.replace(/_/g, " ")}: ${typeof details[key] === "object" ? JSON.stringify(details[key]) : String(details[key])}`)
+    .join("; ");
+}
+
+function priorityHeaderPill(priority: TicketPriority): string {
+  if (priority === "critical") return "bg-light-error-container text-light-on-error-container";
+  if (priority === "high") return "bg-warning-container text-on-warning-container";
+  if (priority === "medium") return "bg-light-secondary-container text-light-on-secondary-container";
+  return "bg-warning-container text-on-warning-container";
+}
+
+function historyKindPill(kind: string): string {
+  if (kind === "Audit") return "bg-light-surface-container text-light-on-surface-variant";
+  if (kind === "Inspection") return "bg-warning-container text-on-warning-container";
+  return "bg-light-secondary-container text-light-on-secondary-container";
+}
+
+const fieldClass =
+  "w-full rounded-md border border-light-outline-variant bg-light-surface-container-lowest px-3 py-2 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20";
 
 export function TicketDetailPage() {
   const { ticketId } = useParams<{ ticketId: string }>();
-  const { user } = useAuth();
   const { success, error: toastError } = useToast();
 
   const { data: ticket, loading, error, reload } = useApi(
@@ -42,20 +78,28 @@ export function TicketDetailPage() {
     [ticketId],
   );
 
+  const [teams, setTeams] = useState<RepairTeam[]>([]);
   const [assignable, setAssignable] = useState<UserSummary[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
 
   const [nextStatus, setNextStatus] = useState("");
   const [statusReason, setStatusReason] = useState("");
-  const [assigneeId, setAssigneeId] = useState("");
-  const [assignNotes, setAssignNotes] = useState("");
-
-  const [showEdit, setShowEdit] = useState(false);
   const [editTitle, setEditTitle] = useState("");
-  const [editDamageType, setEditDamageType] = useState("unknown");
+  const [editDamageType, setEditDamageType] = useState<DamageType>("unknown");
   const [editPriority, setEditPriority] = useState<TicketPriority>("medium");
   const [editSeverity, setEditSeverity] = useState("");
-
+  const [showEdit, setShowEdit] = useState(false);
+  const [teamId, setTeamId] = useState("");
+  const [expectedDate, setExpectedDate] = useState("");
+  const [assignNotes, setAssignNotes] = useState("");
+  const [assignReason, setAssignReason] = useState("");
+  const [showEscalate, setShowEscalate] = useState(false);
+  const [escalateReason, setEscalateReason] = useState("");
+  const [noteType, setNoteType] = useState<"finding" | "note" | "inspection_request">("finding");
+  const [noteBody, setNoteBody] = useState("");
+  const [noteReportId, setNoteReportId] = useState("");
+  const [reportReasons, setReportReasons] = useState<Record<string, string>>({});
+  const [rejectOpenId, setRejectOpenId] = useState<string | null>(null);
   const [evidenceType, setEvidenceType] = useState<EvidenceType>("completion");
   const [evidenceNote, setEvidenceNote] = useState("");
   const evidenceInputRef = useRef<HTMLInputElement | null>(null);
@@ -67,24 +111,78 @@ export function TicketDetailPage() {
     setEditPriority(ticket.priority);
     setEditSeverity(ticket.verified_severity ?? "");
     setNextStatus(TICKET_STATUS_TRANSITIONS[ticket.status][0] ?? "");
-    usersService
-      .assignable(user?.role === "admin" ? ticket.jurisdiction_id : undefined)
-      .then(setAssignable)
-      .catch(() => setAssignable([]));
-  }, [ticket?.id, ticket?.updated_at, user?.role, ticket]);
+    teamsService.list().then(setTeams).catch(() => setTeams([]));
+    usersService.assignable().then(setAssignable).catch(() => setAssignable([]));
+  }, [ticket?.id, ticket?.updated_at, ticket?.status]);
+
+  useEffect(() => {
+    if (!ticketId) return;
+    const onRealtime = (event: Event) => {
+      const detail = (event as CustomEvent<{ ticket_id?: string | null; entity_id?: string | null }>).detail;
+      if (detail && (detail.ticket_id === ticketId || detail.entity_id === ticketId)) reload();
+    };
+    window.addEventListener("authority:realtime", onRealtime);
+    return () => window.removeEventListener("authority:realtime", onRealtime);
+  }, [ticketId, reload]);
 
   const allowedTransitions = useMemo<TicketStatus[]>(
     () => (ticket ? TICKET_STATUS_TRANSITIONS[ticket.status] : []),
     [ticket],
   );
 
+  const historyItems = useMemo(() => {
+    if (!ticket) return [];
+    const items: { key: string; at: string; kind: string; actor: string; title: string; body?: string }[] = [];
+    ticket.status_history.forEach((entry) => {
+      items.push({
+        key: `status-${entry.id}`,
+        at: entry.changed_at,
+        kind: "Status",
+        actor: entry.changed_by_user?.full_name ?? "System",
+        title: entry.from_status
+          ? `${TICKET_STATUS_LABELS[entry.from_status]} → ${TICKET_STATUS_LABELS[entry.to_status]}`
+          : `Created as ${TICKET_STATUS_LABELS[entry.to_status]}`,
+        body: entry.reason ?? undefined,
+      });
+    });
+    (ticket.investigation_notes ?? []).forEach((note) => {
+      items.push({
+        key: `note-${note.id}`,
+        at: note.created_at,
+        kind: note.note_type === "inspection_request" ? "Inspection" : labelize(note.note_type),
+        actor: note.author?.full_name ?? "Authority",
+        title:
+          note.note_type === "inspection_request"
+            ? "Further inspection requested"
+            : note.note_type === "finding"
+              ? "Investigation finding"
+              : "Investigation note",
+        body: note.body,
+      });
+    });
+    (ticket.audit_history ?? []).forEach((entry) => {
+      items.push({
+        key: `audit-${entry.id}`,
+        at: entry.created_at,
+        kind: "Audit",
+        actor: entry.actor?.full_name ?? "System",
+        title: labelize(entry.action),
+        body: auditSummary(entry) || undefined,
+      });
+    });
+    return items.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  }, [ticket]);
+
   if (loading) return <InlineLoader label="Loading ticket…" />;
   if (error || !ticket) {
     return (
-      <div className="space-y-4">
+      <div className="flex flex-col gap-gutter-md">
         <Alert tone="error">{error ?? "Ticket not found."}</Alert>
-        <Link to="/authority/tickets">
-          <Button variant="secondary">Back to tickets</Button>
+        <Link
+          to="/authority/tickets"
+          className="inline-flex self-start rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-4 py-2 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low"
+        >
+          ← Back to priority queue
         </Link>
       </div>
     );
@@ -94,6 +192,9 @@ export function TicketDetailPage() {
     (assignment) => assignment.status === "assigned" || assignment.status === "accepted",
   );
   const terminal = ticket.status === "resolved" || ticket.status === "closed" || ticket.status === "rejected";
+  const explanation = ticket.priority_explanation ?? null;
+  const sortedReports = [...ticket.reports].sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
+  const primaryGpsAccuracy = ticket.reports.find((report) => report.is_primary)?.gps_accuracy_m;
 
   const run = async (key: string, action: () => Promise<unknown>, onDone?: () => void) => {
     setBusy(key);
@@ -118,27 +219,6 @@ export function TicketDetailPage() {
     });
   };
 
-  const handleAssign = (event: FormEvent) => {
-    event.preventDefault();
-    if (!assigneeId) {
-      toastError("Select an officer to assign this ticket to.");
-      return;
-    }
-    void run("assign", async () => {
-      await ticketsService.assign(ticket.id, assigneeId, assignNotes.trim() || undefined);
-      success("Ticket assigned.");
-      setAssigneeId("");
-      setAssignNotes("");
-    });
-  };
-
-  const handleAssignmentAction = (assignmentId: string, status: "accepted" | "completed" | "cancelled") => {
-    void run(`assignment-${status}`, async () => {
-      await ticketsService.updateAssignment(ticket.id, assignmentId, status);
-      success(`Assignment marked as ${status}.`);
-    });
-  };
-
   const handleEdit = (event: FormEvent) => {
     event.preventDefault();
     void run("edit", async () => {
@@ -147,10 +227,120 @@ export function TicketDetailPage() {
         damage_type: editDamageType,
         priority: editPriority,
         verified_severity: editSeverity || null,
-        recalculate_priority: false,
+        recalculate_priority: true,
       });
-      success("Ticket updated.");
+      success("Classification and severity saved. The audit log has the change.");
       setShowEdit(false);
+    });
+  };
+
+  const handleAssignTeam = (event: FormEvent) => {
+    event.preventDefault();
+    if (!teamId) {
+      toastError("Select a repair team first.");
+      return;
+    }
+    if (activeAssignment && !assignReason.trim()) {
+      toastError("Enter a reason to reassign this ticket.");
+      return;
+    }
+    void run("assign", async () => {
+      await ticketsService.assignTeam(ticket.id, {
+        team_id: teamId,
+        expected_completion_date: expectedDate || undefined,
+        notes: assignNotes.trim() || undefined,
+        reason: activeAssignment ? assignReason.trim() : undefined,
+      });
+      success(activeAssignment ? "Ticket reassigned. The reason was saved." : "Repair team assigned.");
+      setTeamId("");
+      setExpectedDate("");
+      setAssignNotes("");
+      setAssignReason("");
+    });
+  };
+
+  const handleAssignOfficer = (event: FormEvent) => {
+    event.preventDefault();
+    if (!teamId) {
+      toastError("Select an officer first.");
+      return;
+    }
+    if (activeAssignment && !assignReason.trim()) {
+      toastError("Enter a reason to reassign this ticket.");
+      return;
+    }
+    void run("assign", async () => {
+      await ticketsService.assignTeam(ticket.id, {
+        assignee_id: teamId,
+        expected_completion_date: expectedDate || undefined,
+        notes: assignNotes.trim() || undefined,
+        reason: activeAssignment ? assignReason.trim() : undefined,
+      });
+      success(activeAssignment ? "Ticket reassigned." : "Ticket assigned.");
+      setTeamId("");
+      setExpectedDate("");
+      setAssignNotes("");
+      setAssignReason("");
+    });
+  };
+
+  const handleAssignmentAction = (assignmentId: string, status: "accepted" | "completed" | "cancelled") => {
+    void run(`assignment-${status}`, async () => {
+      const confirmText =
+        status === "cancelled"
+          ? "Cancel this assignment? The ticket returns to triaged."
+          : status === "completed"
+            ? "Mark this repair assignment as completed?"
+            : undefined;
+      if (confirmText && !window.confirm(confirmText)) return;
+      await ticketsService.updateAssignment(ticket.id, assignmentId, status);
+      success(`Assignment marked as ${status}.`);
+    });
+  };
+
+  const handleEscalate = (event: FormEvent) => {
+    event.preventDefault();
+    if (escalateReason.trim().length < 3) {
+      toastError("Write a short reason for escalation.");
+      return;
+    }
+    void run("escalate", async () => {
+      await ticketsService.escalate(ticket.id, escalateReason.trim());
+      success("Ticket escalated to critical priority.");
+      setEscalateReason("");
+      setShowEscalate(false);
+    });
+  };
+
+  const handleNote = (event: FormEvent) => {
+    event.preventDefault();
+    if (noteBody.trim().length < 2) {
+      toastError("Write a short finding or note.");
+      return;
+    }
+    void run("note", async () => {
+      await ticketsService.addInvestigationNote(ticket.id, {
+        note_type: noteType,
+        body: noteBody.trim(),
+        report_id: noteReportId || undefined,
+      });
+      success(noteType === "inspection_request" ? "Inspection request recorded." : "Finding saved to the ticket history.");
+      setNoteBody("");
+      setNoteReportId("");
+    });
+  };
+
+  const reviewReport = (reportId: string, decision: "approve" | "reject") => {
+    const reason = (reportReasons[reportId] ?? "").trim();
+    if (decision === "reject" && reason.length < 2) {
+      toastError("Write a reason before rejecting this report.");
+      return;
+    }
+    void run(`report-${reportId}-${decision}`, async () => {
+      await ticketsService.reviewReport(ticket.id, reportId, decision, reason || undefined);
+      success(decision === "approve" ? "Report approved and recorded." : "Report rejected with a reason.");
+      setReportReasons((current) => ({ ...current, [reportId]: "" }));
+      setRejectOpenId(null);
     });
   };
 
@@ -165,471 +355,972 @@ export function TicketDetailPage() {
     });
   };
 
+  const teamOptions = teams.map((team) => ({
+    id: team.id,
+    label: `${team.name} · ${team.lead_user?.full_name ?? "No lead"}`,
+  }));
+  const officerOptions = assignable.map((officer) => ({ id: officer.id, label: officer.full_name }));
+  const wardLabel = ticket.jurisdiction ? `${ticket.jurisdiction.name} (${ticket.jurisdiction.code})` : "—";
+
   return (
-    <div className="space-y-5">
-      <Link to="/authority/tickets" className="inline-block text-sm font-medium text-brand-700 hover:text-brand-800">
-        ← Back to tickets
-      </Link>
-
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">{ticket.ticket_number}</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">{ticket.title}</h1>
+    <div className="flex flex-col gap-gutter-md">
+      {/* Contextual Dark-Teal Header */}
+      <section className="flex flex-col gap-gutter-sm rounded-lg bg-light-primary p-gutter-md text-light-on-primary shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+          <Link
+            to="/authority/tickets"
+            className="inline-flex items-center gap-1.5 font-label text-label-sm text-light-on-primary-container hover:text-light-on-primary"
+          >
+            <span className="material-symbols-outlined text-body-md" aria-hidden="true">arrow_back</span>
+            <span>Back to priority queue</span>
+          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-light-primary-container px-2.5 py-0.5 font-mono text-mono-sm text-light-on-primary">
+              {TICKET_STATUS_LABELS[ticket.status]}
+            </span>
+            <span className={`rounded-full px-2.5 py-0.5 font-mono text-mono-sm ${priorityHeaderPill(ticket.priority)}`}>
+              {PRIORITY_LABELS[ticket.priority]}
+              {ticket.priority_score != null ? ` · ${ticket.priority_score}` : ""}
+            </span>
+            {ticket.is_overdue && (
+              <span className="rounded-full bg-light-error-container px-2.5 py-0.5 font-mono text-mono-sm text-light-on-error-container">
+                Overdue
+              </span>
+            )}
+            <Link
+              to={`/authority/investigations?ticket=${ticket.id}`}
+              className="inline-flex items-center gap-1.5 rounded-full bg-light-surface-container-lowest px-3 py-1.5 font-label text-label-sm text-light-primary hover:bg-light-surface-container-low"
+            >
+              <span className="material-symbols-outlined text-body-md" aria-hidden="true">manage_search</span>
+              <span>Open investigation workspace</span>
+            </Link>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <TicketStatusBadge status={ticket.status} />
-          <PriorityBadge priority={ticket.priority} />
-          {ticket.verified_severity && <SeverityBadge severity={ticket.verified_severity} />}
+
+        <div className="flex flex-col gap-1">
+          <span className="font-mono text-mono-sm tabular-nums text-light-on-primary-container">
+            {ticket.ticket_number}
+            {ticket.jurisdiction ? ` · ${wardLabel}` : ""}
+          </span>
+          <h1 className="text-balance font-headline text-headline-lg text-light-on-primary">
+            {ticket.title}
+          </h1>
         </div>
-      </div>
+      </section>
 
-      <div className="grid gap-5 xl:grid-cols-3">
-        <div className="space-y-5 xl:col-span-2">
-          <Card>
-            <CardHeader title="Ticket details" />
-            <CardBody>
-              {ticket.description && <p className="text-sm leading-relaxed text-slate-800">{ticket.description}</p>}
-              <dl className="mt-3 grid gap-x-8 divide-y divide-slate-100 sm:grid-cols-2 sm:divide-y-0">
-                <div className="divide-y divide-slate-100">
-                  <DetailRow label="Jurisdiction">{ticket.jurisdiction?.name ?? "—"}</DetailRow>
-                  <DetailRow label="Road segment">{ticket.road_segment?.name ?? "—"}</DetailRow>
-                  <DetailRow label="Damage type">{DAMAGE_TYPE_LABELS[ticket.damage_type]}</DetailRow>
-                  <DetailRow label="Location">{formatCoords(ticket.location)}</DetailRow>
-                  <DetailRow label="Linked reports">{ticket.report_count}</DetailRow>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  <DetailRow label="Priority score">
-                    {ticket.priority_score != null ? `${ticket.priority_score} / 100` : "—"}
-                  </DetailRow>
-                  <DetailRow label="Verified severity">
-                    {ticket.verified_severity ? SEVERITY_LABELS[ticket.verified_severity] : "Not verified"}
-                  </DetailRow>
-                  <DetailRow label="First reported">{formatDateTime(ticket.first_reported_at)}</DetailRow>
-                  <DetailRow label="Last reported">{formatDateTime(ticket.last_reported_at)}</DetailRow>
-                  <DetailRow label="Created">{formatDateTime(ticket.created_at)}</DetailRow>
-                </div>
-              </dl>
-            </CardBody>
-          </Card>
+      {/* Two-Column Workspace */}
+      <div className="grid grid-cols-1 items-start gap-gutter-md xl:grid-cols-12">
+        {/* Left Column: Details, Evidence, Scoring (8 cols) */}
+        <div className="flex flex-col gap-gutter-md xl:col-span-8">
+          {/* Ticket Details */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div className="flex items-center justify-between gap-2 border-b border-light-outline-variant pb-gutter-xs">
+              <h2 className="font-headline text-headline-md text-light-on-surface">Ticket details</h2>
+              <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+                Pending {formatDuration(ticket.pending_duration_hours)}
+              </span>
+            </div>
 
-          <Card>
-            <CardHeader
-              title="Why this score"
-              description="Explainable repair-priority breakdown saved when the ticket was scored."
-              action={
-                ticket.scoring_config_version != null ? (
-                  <span className="font-mono text-[11px] text-slate-500">Config v{ticket.scoring_config_version}</span>
-                ) : undefined
-              }
-            />
-            <CardBody className="space-y-4">
-              {!ticket.priority_explanation ? (
-                <p className="text-sm text-slate-500">No score explanation is saved for this ticket yet.</p>
-              ) : (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Repair priority score</p>
-                      <p className="mt-1 text-xl font-semibold text-slate-900">
-                        {ticket.priority_explanation.score} <span className="text-sm font-normal text-slate-500">/ 100</span>
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Priority category</p>
-                      <div className="mt-1.5">
-                        <PriorityBadge priority={ticket.priority_explanation.priority} />
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Damage severity</p>
-                      <p className="mt-1 text-sm font-semibold text-slate-900">
-                        {ticket.priority_explanation.damage_severity.score} / 100
-                        <span className="ml-1.5 font-normal text-slate-500">
-                          ({ticket.priority_explanation.damage_severity.level})
-                        </span>
-                      </p>
-                    </div>
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Calculated</p>
-                      <p className="mt-1 text-xs text-slate-700">{formatDateTime(ticket.priority_explanation.calculated_at)}</p>
-                    </div>
-                  </div>
+            {ticket.description && (
+              <p className="font-body text-body-md text-light-on-surface">{ticket.description}</p>
+            )}
 
-                  {ticket.priority_explanation.escalated && (
-                    <Alert tone="warning">
-                      <span className="font-semibold">Immediate escalation. </span>
-                      {ticket.priority_explanation.escalation_reason ??
-                        "Critical damage severity escalates this ticket without waiting for more reports."}
-                    </Alert>
-                  )}
-
-                  {ticket.priority_explanation.unavailable_factors.length > 0 && (
-                    <Alert tone="info">
-                      Missing data for these factors was not invented:{" "}
-                      {ticket.priority_explanation.unavailable_factors.join(", ")}. Their weight is shared across the
-                      available factors.
-                    </Alert>
-                  )}
-
-                  <div className="overflow-x-auto">
-                    <table className="min-w-full text-left text-xs">
-                      <thead className="border-b border-slate-200 text-[11px] uppercase tracking-wide text-slate-500">
-                        <tr>
-                          <th className="py-2 pr-3 font-semibold">Factor</th>
-                          <th className="py-2 pr-3 font-semibold">Raw value</th>
-                          <th className="py-2 pr-3 font-semibold">Normalized</th>
-                          <th className="py-2 pr-3 font-semibold">Weight</th>
-                          <th className="py-2 pr-3 font-semibold">Applied weight</th>
-                          <th className="py-2 pr-3 font-semibold">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {ticket.priority_explanation.factors.map((factor) => (
-                          <tr key={factor.factor_key} className="align-top">
-                            <td className="py-2.5 pr-3">
-                              <p className="font-medium text-slate-800">{factor.label}</p>
-                              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{factor.detail}</p>
-                            </td>
-                            <td className="whitespace-nowrap py-2.5 pr-3 font-mono text-slate-700">
-                              {factor.raw_value == null ? "—" : String(factor.raw_value)}
-                            </td>
-                            <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
-                              {factor.normalized == null ? "—" : `${Math.round(factor.normalized * 100)}%`}
-                            </td>
-                            <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
-                              {Math.round(factor.weight * 100)}%
-                            </td>
-                            <td className="whitespace-nowrap py-2.5 pr-3 text-slate-700">
-                              {factor.effective_weight != null ? `${Math.round(factor.effective_weight * 100)}%` : "—"}
-                            </td>
-                            <td className="whitespace-nowrap py-2.5 pr-3">
-                              {factor.available ? (
-                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                                  Used
-                                </span>
-                              ) : (
-                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                                  Unavailable
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {ticket.scored_at && (
-                    <p className="text-[11px] text-slate-500">Saved {formatDateTime(ticket.scored_at)}</p>
-                  )}
-                </>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader title="Linked citizen reports" description="Each report keeps its own evidence, reporter and history." />
-            <CardBody>
-              {ticket.reports.length === 0 ? (
-                <p className="text-sm text-slate-500">No citizen reports are linked to this ticket.</p>
-              ) : (
-                <ul className="space-y-4">
-                  {ticket.reports.map((report) => (
-                    <li key={report.id} className="rounded-xl border border-slate-200 p-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-semibold text-slate-900">{report.reference_code}</span>
-                          {report.is_primary && (
-                            <span className="rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-semibold text-brand-800">
-                              Primary report
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-xs text-slate-500">{formatDateTime(report.submitted_at)}</span>
-                      </div>
-                      <p className="mt-2 text-sm text-slate-700">{report.description}</p>
-                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-                        <span>Reporter: {report.reporter ? `${report.reporter.full_name} (${report.reporter.email})` : "—"}</span>
-                        <span>{DAMAGE_TYPE_LABELS[report.damage_type]}</span>
-                        {report.severity_claim && <span>Claimed severity: {SEVERITY_LABELS[report.severity_claim]}</span>}
-                        <span>{formatCoords(report.location)}</span>
-                      </div>
-                      {report.images.length > 0 && (
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {report.images.map((image) => (
-                            <a
-                              key={image.id}
-                              href={resolveMediaUrl(image.url)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block h-20 w-28 overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
-                            >
-                              <img
-                                src={resolveMediaUrl(image.url)}
-                                alt={image.original_filename ?? "Report evidence"}
-                                className="h-full w-full object-cover"
-                                loading="lazy"
-                              />
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader
-              title="Repair evidence"
-              description="Photos of completed work or verification visits."
-              action={
-                <>
-                  <input
-                    ref={evidenceInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="sr-only"
-                    onChange={handleEvidenceSelected}
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={busy === "evidence"}
-                    onClick={() => evidenceInputRef.current?.click()}
-                  >
-                    <CameraIcon className="h-4 w-4" />
-                    Upload photo
-                  </Button>
-                </>
-              }
-            />
-            <CardBody className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-[200px_1fr]">
-                <Select
-                  label="Evidence type"
-                  value={evidenceType}
-                  onChange={(event) => setEvidenceType(event.target.value as EvidenceType)}
-                >
-                  {(Object.keys(EVIDENCE_TYPE_LABELS) as EvidenceType[]).map((value) => (
-                    <option key={value} value={value}>
-                      {EVIDENCE_TYPE_LABELS[value]}
-                    </option>
-                  ))}
-                </Select>
-                <Input
-                  label="Note"
-                  placeholder="Example: Pothole filled with hot mix and compacted."
-                  value={evidenceNote}
-                  onChange={(event) => setEvidenceNote(event.target.value)}
-                  maxLength={1000}
-                />
+            <div className="grid grid-cols-1 gap-x-gutter-lg gap-y-2 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Ward</span>
+                <span className="text-right font-body text-body-md text-light-on-surface">{wardLabel}</span>
               </div>
-              {ticket.evidence.length === 0 ? (
-                <p className="text-sm text-slate-500">No repair evidence uploaded yet.</p>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">GPS location</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {formatCoords(ticket.location)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Road segment</span>
+                <span className={`text-right font-body text-body-md ${ticket.road_segment ? "text-light-on-surface" : "text-light-on-surface-variant"}`}>
+                  {ticket.road_segment?.name ?? "Not linked"}
+                  {ticket.road_segment?.road_code ? ` (${ticket.road_segment.road_code})` : ""}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">GPS accuracy</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {primaryGpsAccuracy != null ? `±${primaryGpsAccuracy} m` : "Not recorded"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Damage category</span>
+                <span className="text-right font-body text-body-md text-light-on-surface">
+                  {DAMAGE_TYPE_LABELS[ticket.damage_type]}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Expected completion</span>
+                <span className={`text-right font-body text-body-md ${ticket.expected_completion_at ? "text-light-on-surface" : "text-light-on-surface-variant"}`}>
+                  {ticket.expected_completion_at ? formatDateTime(ticket.expected_completion_at) : "Not set"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Severity score</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {ticket.severity_score != null ? `${ticket.severity_score} / 100` : "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">First reported</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {formatDateTime(ticket.first_reported_at)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Priority score</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {ticket.priority_score != null ? `${ticket.priority_score} / 100` : "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-light-surface-container py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Last reported</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {formatDateTime(ticket.last_reported_at)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">Unique / related reports</span>
+                <span className="text-right font-mono text-mono-sm tabular-nums text-light-on-surface">
+                  {ticket.unique_reporter_count ?? 0} unique · {ticket.report_count} related
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 py-1">
+                <span className="font-label text-label-sm text-light-on-surface-variant">SLA due</span>
+                <span className={`text-right font-body text-body-md ${ticket.sla_due_at ? "text-light-on-surface" : "text-light-on-surface-variant"}`}>
+                  {ticket.sla_due_at ? formatDateTime(ticket.sla_due_at) : "Not set"}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low px-3 py-2">
+              <span className="font-mono text-mono-sm uppercase text-light-on-surface-variant">Hotspot association</span>
+              {(ticket.hotspots ?? []).length === 0 ? (
+                <span className="font-body text-body-md text-light-on-surface">
+                  This ticket is not inside a hotspot zone.
+                </span>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {ticket.evidence.map((item) => (
-                    <div key={item.id} className="overflow-hidden rounded-xl border border-slate-200">
-                      <a href={resolveMediaUrl(item.url)} target="_blank" rel="noreferrer" className="block h-36 bg-slate-100">
-                        <img src={resolveMediaUrl(item.url)} alt={item.original_filename ?? "Repair evidence"} className="h-full w-full object-cover" loading="lazy" />
-                      </a>
-                      <div className="px-3 py-2">
-                        <p className="text-xs font-semibold text-slate-800">{EVIDENCE_TYPE_LABELS[item.evidence_type]}</p>
-                        {item.note && <p className="mt-0.5 text-xs text-slate-600">{item.note}</p>}
-                        <p className="mt-0.5 text-[11px] text-slate-500">{formatDateTime(item.created_at)}</p>
-                      </div>
-                    </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(ticket.hotspots ?? []).map((hotspot) => (
+                    <span
+                      key={hotspot.id}
+                      className={`rounded-full px-2.5 py-0.5 font-mono text-mono-sm ${
+                        hotspot.severity === "high"
+                          ? "bg-light-error-container text-light-on-error-container"
+                          : "bg-light-secondary-container text-light-on-secondary-container"
+                      }`}
+                    >
+                      {hotspot.name}
+                      {hotspot.status ? ` · ${hotspot.status}` : ""}
+                      {hotspot.distance_m != null ? ` · ${hotspot.distance_m}m` : ""}
+                    </span>
                   ))}
                 </div>
               )}
-            </CardBody>
-          </Card>
+            </div>
 
-          <Card>
-            <CardHeader title="Status history" description="Every status change is recorded." />
-            <CardBody>
-              <ol className="space-y-4">
-                {[...ticket.status_history].reverse().map((entry) => (
-                  <li key={entry.id} className="flex gap-3">
-                    <span className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500">
-                      <CheckCircleIcon className="h-4 w-4" />
+            {(ticket.feedback ?? []).length > 0 && (
+              <div className="space-y-2">
+                {(ticket.feedback ?? []).map((item) => (
+                  <Alert key={item.id} tone={item.feedback_type === "dispute_repair" ? "warning" : "info"}>
+                    <span className="font-semibold">
+                      {item.feedback_type === "dispute_repair"
+                        ? "Citizen says the repair is not complete"
+                        : "Citizen confirmed the repair"}
                     </span>
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-800">
-                        {entry.from_status ? `${TICKET_STATUS_LABELS[entry.from_status]} → ` : "Created as "}
-                        {TICKET_STATUS_LABELS[entry.to_status]}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {formatDateTime(entry.changed_at)}
-                        {entry.changed_by_user ? ` · ${entry.changed_by_user.full_name}` : ""}
-                      </p>
-                      {entry.reason && <p className="mt-1 text-sm text-slate-600">{entry.reason}</p>}
-                      {entry.details && typeof entry.details.priority_score === "number" && (
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          Priority score {String(entry.details.priority_score)} · model version{" "}
-                          {String(entry.details.scoring_configuration_version ?? "—")}
-                        </p>
-                      )}
-                    </div>
-                  </li>
+                    {item.user_name ? ` · ${item.user_name}` : ""} · {formatDateTime(item.created_at)}
+                    {item.comment ? <span className="block">{item.comment}</span> : null}
+                  </Alert>
                 ))}
-              </ol>
-            </CardBody>
-          </Card>
+              </div>
+            )}
+          </section>
+
+          {/* Evidence, Reports and AI Checks */}
+          <section className="flex flex-col gap-gutter-md rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-headline-md text-light-on-surface">Evidence, reports and AI checks</h2>
+                <p className="text-pretty font-body text-body-md text-light-on-surface-variant">
+                  Original citizen images, annotated AI detections, model versions, and GPS metadata for every linked report.
+                </p>
+              </div>
+              <span className="rounded-full bg-light-secondary-container px-2.5 py-0.5 font-mono text-mono-sm text-light-on-secondary-container">
+                {ticket.reports.length} linked report{ticket.reports.length === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            {sortedReports.length === 0 ? (
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                No citizen reports are linked to this ticket.
+              </p>
+            ) : (
+              sortedReports.map((report) => (
+                <article
+                  key={report.id}
+                  className="flex flex-col gap-gutter-sm rounded-md border border-light-outline-variant p-gutter-sm"
+                >
+                  <PredictionDetails report={report} />
+
+                  <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
+                    <button
+                      type="button"
+                      disabled={busy === `report-${report.id}-approve`}
+                      onClick={() => reviewReport(report.id, "approve")}
+                      className="shrink-0 rounded-full bg-success-container px-3 py-1.5 font-label text-label-sm text-on-success-container transition-opacity hover:opacity-90 disabled:opacity-60"
+                    >
+                      {busy === `report-${report.id}-approve` ? "Approving…" : "Approve report"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRejectOpenId((current) => (current === report.id ? null : report.id))}
+                      className="shrink-0 rounded-full bg-light-error-container px-3 py-1.5 font-label text-label-sm text-light-on-error-container transition-opacity hover:opacity-90"
+                    >
+                      {rejectOpenId === report.id ? "Cancel reject" : "Reject report"}
+                    </button>
+                    <input
+                      type="text"
+                      aria-label={`Review reason for ${report.reference_code}`}
+                      placeholder="Reason for approval or rejection"
+                      value={reportReasons[report.id] ?? ""}
+                      onChange={(event) =>
+                        setReportReasons((current) => ({ ...current, [report.id]: event.target.value }))
+                      }
+                      maxLength={255}
+                      className="flex-1 rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface placeholder:text-light-on-surface-variant"
+                    />
+                    {rejectOpenId === report.id && (
+                      <button
+                        type="button"
+                        disabled={busy === `report-${report.id}-reject`}
+                        onClick={() => reviewReport(report.id, "reject")}
+                        className="shrink-0 rounded-full bg-light-error px-3 py-1.5 font-label text-label-sm text-light-on-error disabled:opacity-60"
+                      >
+                        {busy === `report-${report.id}-reject` ? "Rejecting…" : "Confirm"}
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))
+            )}
+
+            <p className="font-label text-label-sm text-light-on-surface-variant">
+              A report is never rejected automatically because its image is similar to another report. Every decision is written to the audit log.
+            </p>
+          </section>
+
+          {/* Why This Score */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-headline-md text-light-on-surface">Why this score</h2>
+                <p className="font-body text-body-md text-light-on-surface-variant">
+                  Repair priority breakdown saved when the ticket was last scored.
+                </p>
+              </div>
+              {ticket.scoring_config_version != null && (
+                <span className="rounded-full bg-light-surface-container px-2.5 py-0.5 font-mono text-mono-sm text-light-on-surface-variant">
+                  Scoring: v{ticket.scoring_config_version}
+                </span>
+              )}
+            </div>
+
+            {!explanation ? (
+              <p className="font-body text-body-md text-light-on-surface-variant">
+                No score explanation is saved for this ticket yet.
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-gutter-sm sm:grid-cols-4">
+                  <div className="flex flex-col gap-0.5 rounded-md bg-light-surface-container-low p-gutter-sm">
+                    <span className="font-mono text-mono-sm uppercase text-light-on-surface-variant">Priority score</span>
+                    <span className="font-headline text-headline-md tabular-nums text-light-on-surface">
+                      {explanation.score} / 100
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-md bg-light-surface-container-low p-gutter-sm">
+                    <span className="font-mono text-mono-sm uppercase text-light-on-surface-variant">Priority band</span>
+                    <div className="mt-0.5">
+                      <PriorityBadge priority={explanation.priority} />
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-md bg-light-surface-container-low p-gutter-sm">
+                    <span className="font-mono text-mono-sm uppercase text-light-on-surface-variant">Damage severity</span>
+                    <span className="font-headline text-title-md tabular-nums text-light-on-surface">
+                      {explanation.damage_severity.score} / 100 ({explanation.damage_severity.level})
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 rounded-md bg-light-surface-container-low p-gutter-sm">
+                    <span className="font-mono text-mono-sm uppercase text-light-on-surface-variant">Calculated</span>
+                    <span className="font-title text-label-lg tabular-nums text-light-on-surface">
+                      {formatDateTime(explanation.calculated_at)}
+                    </span>
+                  </div>
+                </div>
+
+                {explanation.escalated && (
+                  <Alert tone="warning">
+                    <span className="font-semibold">Immediate escalation. </span>
+                    {explanation.escalation_reason ?? "Critical damage severity escalates this ticket without waiting for more reports."}
+                  </Alert>
+                )}
+
+                {explanation.unavailable_factors.length > 0 && (
+                  <div className="flex items-center gap-2 rounded-md bg-light-secondary-container px-3 py-2">
+                    <span className="material-symbols-outlined shrink-0 text-title-md text-light-on-secondary-container" aria-hidden="true">
+                      info
+                    </span>
+                    <span className="font-label text-label-sm text-light-on-secondary-container">
+                      Missing data was not guessed for {explanation.unavailable_factors.join(", ")}. That weight is shared across the available factors.
+                    </span>
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left">
+                    <thead>
+                      <tr className="border-b border-light-outline-variant">
+                        <th className="py-2 pr-3 font-mono text-mono-sm uppercase text-light-on-surface-variant">Factor</th>
+                        <th className="py-2 pr-3 font-mono text-mono-sm uppercase text-light-on-surface-variant">Raw value</th>
+                        <th className="py-2 pr-3 font-mono text-mono-sm uppercase text-light-on-surface-variant">Normalized</th>
+                        <th className="py-2 pr-3 font-mono text-mono-sm uppercase text-light-on-surface-variant">Weight</th>
+                        <th className="py-2 pr-3 font-mono text-mono-sm uppercase text-light-on-surface-variant">Applied</th>
+                        <th className="py-2 font-mono text-mono-sm uppercase text-light-on-surface-variant">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-light-outline-variant">
+                      {explanation.factors.map((factor) => (
+                        <tr key={factor.factor_key}>
+                          <td className="py-2 pr-3">
+                            <span className="block font-label text-label-sm text-light-on-surface">{factor.label}</span>
+                            <span className="block font-label text-label-sm text-light-on-surface-variant">{factor.detail}</span>
+                          </td>
+                          <td className="whitespace-nowrap py-2 pr-3 font-mono text-mono-sm tabular-nums text-light-on-surface">
+                            {factor.raw_value == null ? "—" : String(factor.raw_value)}
+                          </td>
+                          <td className="whitespace-nowrap py-2 pr-3 font-mono text-mono-sm tabular-nums text-light-on-surface">
+                            {factor.normalized == null ? "—" : `${Math.round(factor.normalized * 100)}%`}
+                          </td>
+                          <td className="whitespace-nowrap py-2 pr-3 font-mono text-mono-sm tabular-nums text-light-on-surface">
+                            {Math.round(factor.weight * 100)}%
+                          </td>
+                          <td className="whitespace-nowrap py-2 pr-3 font-mono text-mono-sm tabular-nums text-light-on-surface">
+                            {factor.effective_weight != null ? `${Math.round(factor.effective_weight * 100)}%` : "—"}
+                          </td>
+                          <td className="whitespace-nowrap py-2">
+                            {factor.available ? (
+                              <span className="rounded-full bg-success-container px-2 py-0.5 font-mono text-mono-sm text-on-success-container">
+                                Used
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-light-surface-container px-2 py-0.5 font-mono text-mono-sm text-light-on-surface-variant">
+                                Unavailable
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
         </div>
 
-        <div className="space-y-5">
-          <Card>
-            <CardHeader title="Update status" description="Only allowed transitions are listed." />
-            <CardBody>
-              {allowedTransitions.length === 0 ? (
-                <p className="text-sm text-slate-500">This ticket is closed. No further status changes are possible.</p>
-              ) : (
-                <form onSubmit={handleStatusChange} className="space-y-3">
-                  <Select label="New status" value={nextStatus} onChange={(event) => setNextStatus(event.target.value)}>
+        {/* Right Column: Authority Actions (4 cols) */}
+        <aside className="flex flex-col gap-gutter-md xl:col-span-4">
+          {/* Update Ticket Status */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div>
+              <h2 className="font-headline text-title-md text-light-on-surface">Update ticket status</h2>
+              <p className="font-label text-label-sm text-light-on-surface-variant">Only allowed next steps are shown.</p>
+            </div>
+            {allowedTransitions.length === 0 ? (
+              <p className="rounded-md bg-light-surface-container-low px-3 py-2 font-body text-body-md text-light-on-surface-variant">
+                This ticket is closed. No further status changes are possible.
+              </p>
+            ) : (
+              <form onSubmit={handleStatusChange} className="flex flex-col gap-gutter-sm">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="new-status" className="font-label text-label-sm text-light-on-surface">
+                    New status
+                  </label>
+                  <select
+                    id="new-status"
+                    value={nextStatus}
+                    onChange={(event) => setNextStatus(event.target.value)}
+                    className={fieldClass}
+                  >
                     {allowedTransitions.map((status) => (
-                      <option key={status} value={status}>
-                        {TICKET_STATUS_LABELS[status]}
-                      </option>
+                      <option key={status} value={status}>{TICKET_STATUS_LABELS[status]}</option>
                     ))}
-                  </Select>
-                  <Textarea
-                    label="Reason (optional)"
-                    rows={2}
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="status-reason" className="font-label text-label-sm text-light-on-surface">
+                    Reason (optional)
+                  </label>
+                  <input
+                    id="status-reason"
+                    type="text"
                     value={statusReason}
                     onChange={(event) => setStatusReason(event.target.value)}
                     placeholder="Example: Repair completed and inspected."
                     maxLength={255}
+                    className={fieldClass}
                   />
-                  <Button type="submit" fullWidth loading={busy === "status"}>
-                    Update status
-                  </Button>
-                </form>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader title="Assignment" />
-            <CardBody className="space-y-4">
-              {activeAssignment ? (
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">{activeAssignment.assignee?.full_name}</p>
-                      <p className="text-xs text-slate-500">{activeAssignment.assignee?.email}</p>
-                    </div>
-                    <AssignmentStatusBadge status={activeAssignment.status} />
-                  </div>
-                  <p className="text-xs text-slate-500">Assigned {formatDateTime(activeAssignment.assigned_at)}</p>
-                  {activeAssignment.notes && <p className="text-sm text-slate-600">{activeAssignment.notes}</p>}
-                  <div className="flex flex-wrap gap-2">
-                    {activeAssignment.status === "assigned" && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={busy === "assignment-accepted"}
-                        onClick={() => handleAssignmentAction(activeAssignment.id, "accepted")}
-                      >
-                        Accept
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="subtle"
-                      loading={busy === "assignment-completed"}
-                      onClick={() => handleAssignmentAction(activeAssignment.id, "completed")}
-                    >
-                      Mark completed
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      loading={busy === "assignment-cancelled"}
-                      onClick={() => {
-                        if (window.confirm("Cancel this assignment? The ticket returns to triaged.")) {
-                          handleAssignmentAction(activeAssignment.id, "cancelled");
-                        }
-                      }}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
                 </div>
-              ) : terminal ? (
-                <p className="text-sm text-slate-500">Closed tickets cannot be assigned.</p>
-              ) : (
-                <form onSubmit={handleAssign} className="space-y-3">
-                  <Select label="Officer" value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)}>
-                    <option value="">Select an officer</option>
-                    {assignable.map((officer) => (
-                      <option key={officer.id} value={officer.id}>
-                        {officer.full_name}
-                      </option>
+                <button
+                  type="submit"
+                  disabled={busy === "status"}
+                  className="inline-flex w-full items-center justify-center rounded-full bg-light-primary px-4 py-2.5 font-label text-label-lg text-light-on-primary transition-opacity hover:opacity-90 disabled:opacity-60"
+                >
+                  {busy === "status" ? "Updating…" : "Update status"}
+                </button>
+              </form>
+            )}
+          </section>
+
+          {/* Repair Team Assignment */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div>
+              <h2 className="font-headline text-title-md text-light-on-surface">Repair team assignment</h2>
+              <p className="font-label text-label-sm text-light-on-surface-variant">
+                Assign or reassign a team in {ticket.jurisdiction?.name ?? "your ward"}.
+              </p>
+            </div>
+
+            {activeAssignment ? (
+              <div className="flex flex-col gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-title text-label-lg text-light-on-surface">
+                      {activeAssignment.team?.name ?? activeAssignment.assignee?.full_name ?? "Assigned officer"}
+                    </p>
+                    <p className="truncate font-label text-label-sm text-light-on-surface-variant">
+                      Lead: {activeAssignment.assignee?.full_name ?? "—"}
+                    </p>
+                  </div>
+                  <AssignmentStatusBadge status={activeAssignment.status} />
+                </div>
+                <dl className="space-y-1 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-light-on-surface-variant">Assigned</dt>
+                    <dd className="font-mono text-light-on-surface">{formatDateTime(activeAssignment.assigned_at)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-light-on-surface-variant">Expected</dt>
+                    <dd className="font-mono text-light-on-surface">
+                      {activeAssignment.expected_completion_at ? formatDateTime(activeAssignment.expected_completion_at) : "Not set"}
+                    </dd>
+                  </div>
+                  {activeAssignment.team?.contact_phone && (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-light-on-surface-variant">Phone</dt>
+                      <dd className="font-mono text-light-on-surface">{activeAssignment.team.contact_phone}</dd>
+                    </div>
+                  )}
+                </dl>
+                {activeAssignment.reason && (
+                  <p className="font-label text-label-sm text-light-on-surface-variant">Reason: {activeAssignment.reason}</p>
+                )}
+                {activeAssignment.notes && (
+                  <p className="font-label text-label-sm text-light-on-surface-variant">Notes: {activeAssignment.notes}</p>
+                )}
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {activeAssignment.status === "assigned" && (
+                    <button
+                      type="button"
+                      disabled={busy === "assignment-accepted"}
+                      onClick={() => handleAssignmentAction(activeAssignment.id, "accepted")}
+                      className="rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container"
+                    >
+                      Accept
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy === "assignment-completed"}
+                    onClick={() => handleAssignmentAction(activeAssignment.id, "completed")}
+                    className="rounded-full bg-success-container px-3 py-1 font-label text-label-sm text-on-success-container"
+                  >
+                    Mark completed
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy === "assignment-cancelled"}
+                    onClick={() => handleAssignmentAction(activeAssignment.id, "cancelled")}
+                    className="rounded-full px-3 py-1 font-label text-label-sm text-light-on-surface-variant hover:bg-light-surface-container"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-md bg-light-surface-container-low px-3 py-2">
+                <span className="font-label text-label-sm text-light-on-surface-variant">
+                  {terminal ? "Closed tickets cannot be assigned." : "No team is assigned yet."}
+                </span>
+              </div>
+            )}
+
+            {!terminal && (
+              <form onSubmit={handleAssignTeam} className="flex flex-col gap-gutter-sm">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="assign-team" className="font-label text-label-sm text-light-on-surface">
+                    Repair team
+                  </label>
+                  <select
+                    id="assign-team"
+                    value={teamId && teamOptions.some((item) => item.id === teamId) ? teamId : ""}
+                    onChange={(event) => setTeamId(event.target.value)}
+                    className={fieldClass}
+                  >
+                    <option value="">Select a repair team</option>
+                    {teamOptions.map((team) => (
+                      <option key={team.id} value={team.id}>{team.label}</option>
                     ))}
-                  </Select>
-                  <Textarea
-                    label="Notes (optional)"
-                    rows={2}
+                  </select>
+                  <Link to="/authority/teams" className="font-label text-label-sm text-light-primary underline">
+                    Manage or create repair teams
+                  </Link>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="expected-date" className="font-label text-label-sm text-light-on-surface">
+                    Expected completion date
+                  </label>
+                  <input
+                    id="expected-date"
+                    type="date"
+                    value={expectedDate}
+                    onChange={(event) => setExpectedDate(event.target.value)}
+                    className={fieldClass}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="work-notes" className="font-label text-label-sm text-light-on-surface">
+                    Work notes (optional)
+                  </label>
+                  <input
+                    id="work-notes"
+                    type="text"
                     value={assignNotes}
                     onChange={(event) => setAssignNotes(event.target.value)}
-                    placeholder="Example: Please inspect before Friday."
+                    placeholder="Example: Inspect and fix before Friday"
                     maxLength={1000}
+                    className={fieldClass}
                   />
-                  <Button type="submit" fullWidth loading={busy === "assign"}>
-                    <WrenchIcon className="h-4 w-4" />
-                    Assign ticket
-                  </Button>
-                </form>
-              )}
-            </CardBody>
-          </Card>
+                </div>
 
-          <Card>
-            <CardHeader
-              title="Edit ticket"
-              action={
-                <Button size="sm" variant="ghost" onClick={() => setShowEdit((value) => !value)}>
-                  {showEdit ? "Close" : "Edit"}
-                </Button>
-              }
-            />
+                {activeAssignment && (
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="reassign-reason" className="font-label text-label-sm text-light-on-surface">
+                      Reason for reassignment *
+                    </label>
+                    <input
+                      id="reassign-reason"
+                      type="text"
+                      value={assignReason}
+                      onChange={(event) => setAssignReason(event.target.value)}
+                      placeholder="Example: Team busy with emergency repair."
+                      maxLength={255}
+                      className={fieldClass}
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy === "assign" || !teamId || (Boolean(activeAssignment) && !assignReason.trim())}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-light-secondary-container px-4 py-2.5 font-label text-label-lg text-light-on-secondary-container transition-opacity hover:opacity-90 disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">group_add</span>
+                  <span>{busy === "assign" ? "Assigning…" : activeAssignment ? "Reassign ticket" : "Assign repair team"}</span>
+                </button>
+              </form>
+            )}
+
+            {!terminal && officerOptions.length > 0 && (
+              <details className="rounded-md border border-light-outline-variant bg-light-surface-container-low px-3 py-2">
+                <summary className="cursor-pointer font-label text-label-sm text-light-on-surface">
+                  Assign to one officer instead
+                </summary>
+                <form onSubmit={handleAssignOfficer} className="mt-2.5 flex flex-col gap-2">
+                  <select
+                    aria-label="Officer"
+                    value={officerOptions.some((item) => item.id === teamId) ? teamId : ""}
+                    onChange={(event) => setTeamId(event.target.value)}
+                    className={fieldClass}
+                  >
+                    <option value="">Select an officer</option>
+                    {officerOptions.map((officer) => (
+                      <option key={officer.id} value={officer.id}>{officer.label}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={busy === "assign" || !officerOptions.some((item) => item.id === teamId) || (Boolean(activeAssignment) && !assignReason.trim())}
+                    className="self-start rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-label text-label-sm text-light-on-surface disabled:opacity-60"
+                  >
+                    Assign officer
+                  </button>
+                </form>
+              </details>
+            )}
+
+            {ticket.assignments.length > 0 && (
+              <div className="border-t border-light-outline-variant pt-2.5">
+                <p className="mb-1.5 font-label text-label-sm uppercase text-light-on-surface-variant">Assignment history</p>
+                <ul className="space-y-1.5">
+                  {[...ticket.assignments].reverse().map((assignment) => (
+                    <li key={assignment.id} className="rounded-md bg-light-surface-container-low px-2.5 py-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-light-on-surface">
+                          {assignment.team?.name ?? assignment.assignee?.full_name ?? "Officer"}
+                        </span>
+                        <AssignmentStatusBadge status={assignment.status} />
+                      </div>
+                      <p className="mt-0.5 font-mono text-[11px] text-light-on-surface-variant">
+                        Assigned {formatDateTime(assignment.assigned_at)}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </section>
+
+          {/* Correct Classification & Severity */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-title-md text-light-on-surface">Correct classification &amp; severity</h2>
+                <p className="font-label text-label-sm text-light-on-surface-variant">
+                  Authority corrections are saved to the audit log.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEdit((value) => !value)}
+                className="shrink-0 rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low"
+              >
+                {showEdit ? "Close" : "Edit"}
+              </button>
+            </div>
+
             {showEdit && (
-              <CardBody>
-                <form onSubmit={handleEdit} className="space-y-3">
-                  <Input label="Title" value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={200} required />
-                  <Select label="Damage type" value={editDamageType} onChange={(event) => setEditDamageType(event.target.value)}>
+              <form onSubmit={handleEdit} className="flex flex-col gap-2.5 border-t border-light-outline-variant pt-2.5">
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="edit-title" className="font-label text-label-sm text-light-on-surface">Title</label>
+                  <input
+                    id="edit-title"
+                    type="text"
+                    value={editTitle}
+                    onChange={(event) => setEditTitle(event.target.value)}
+                    maxLength={200}
+                    required
+                    className={fieldClass}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="edit-damage" className="font-label text-label-sm text-light-on-surface">Damage category</label>
+                  <select
+                    id="edit-damage"
+                    value={editDamageType}
+                    onChange={(event) => setEditDamageType(event.target.value as DamageType)}
+                    className={fieldClass}
+                  >
                     {DAMAGE_TYPE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
+                      <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
-                  </Select>
-                  <Select label="Priority" value={editPriority} onChange={(event) => setEditPriority(event.target.value as TicketPriority)}>
-                    {(Object.keys(PRIORITY_LABELS) as TicketPriority[]).map((value) => (
-                      <option key={value} value={value}>
-                        {PRIORITY_LABELS[value]}
-                      </option>
-                    ))}
-                  </Select>
-                  <Select label="Verified severity" value={editSeverity} onChange={(event) => setEditSeverity(event.target.value)}>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="edit-severity" className="font-label text-label-sm text-light-on-surface">Assessed severity</label>
+                  <select
+                    id="edit-severity"
+                    value={editSeverity}
+                    onChange={(event) => setEditSeverity(event.target.value)}
+                    className={fieldClass}
+                  >
                     <option value="">Not verified</option>
                     {(Object.keys(SEVERITY_LABELS) as SeverityLevel[]).map((value) => (
-                      <option key={value} value={value}>
-                        {SEVERITY_LABELS[value]}
-                      </option>
+                      <option key={value} value={value}>{SEVERITY_LABELS[value]}</option>
                     ))}
-                  </Select>
-                  <Button type="submit" fullWidth loading={busy === "edit"}>
-                    Save changes
-                  </Button>
-                </form>
-              </CardBody>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="edit-priority" className="font-label text-label-sm text-light-on-surface">Repair priority</label>
+                  <select
+                    id="edit-priority"
+                    value={editPriority}
+                    onChange={(event) => setEditPriority(event.target.value as TicketPriority)}
+                    className={fieldClass}
+                  >
+                    {(Object.keys(PRIORITY_LABELS) as TicketPriority[]).map((value) => (
+                      <option key={value} value={value}>{PRIORITY_LABELS[value]}</option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy === "edit"}
+                  className="w-full rounded-full bg-light-primary px-4 py-2 font-label text-label-sm text-light-on-primary disabled:opacity-60"
+                >
+                  {busy === "edit" ? "Saving…" : "Save corrections"}
+                </button>
+              </form>
             )}
-          </Card>
-        </div>
+          </section>
+
+          {/* Investigation Note or Inspection */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div>
+              <h2 className="font-headline text-title-md text-light-on-surface">Investigation note or inspection</h2>
+              <p className="font-label text-label-sm text-light-on-surface-variant">
+                Add a finding, note, or request further inspection.
+              </p>
+            </div>
+            <form onSubmit={handleNote} className="flex flex-col gap-gutter-sm">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="record-type" className="font-label text-label-sm text-light-on-surface">
+                  Record type
+                </label>
+                <select
+                  id="record-type"
+                  value={noteType}
+                  onChange={(event) => setNoteType(event.target.value as "finding" | "note" | "inspection_request")}
+                  className={fieldClass}
+                >
+                  <option value="finding">Investigation finding</option>
+                  <option value="note">Internal note</option>
+                  <option value="inspection_request">Site inspection request</option>
+                </select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="related-report" className="font-label text-label-sm text-light-on-surface">
+                  Related report (optional)
+                </label>
+                <select
+                  id="related-report"
+                  value={noteReportId}
+                  onChange={(event) => setNoteReportId(event.target.value)}
+                  className={fieldClass}
+                >
+                  <option value="">Whole ticket</option>
+                  {ticket.reports.map((report) => (
+                    <option key={report.id} value={report.id}>{report.reference_code}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="finding-text" className="font-label text-label-sm text-light-on-surface">
+                  Finding or instruction *
+                </label>
+                <textarea
+                  id="finding-text"
+                  rows={2}
+                  value={noteBody}
+                  onChange={(event) => setNoteBody(event.target.value)}
+                  placeholder="Example: Site photo shows the pothole is wider than first reported."
+                  maxLength={3000}
+                  required
+                  className={fieldClass}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy === "note"}
+                className="inline-flex w-full items-center justify-center rounded-full bg-light-primary px-4 py-2.5 font-label text-label-lg text-light-on-primary transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                {busy === "note"
+                  ? "Saving…"
+                  : noteType === "inspection_request"
+                    ? "Request inspection"
+                    : "Save to ticket history"}
+              </button>
+            </form>
+          </section>
+
+          {/* Ticket History */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-title-md text-light-on-surface">Ticket history</h2>
+                <p className="font-label text-label-sm text-light-on-surface-variant">Status changes and audit trail.</p>
+              </div>
+              <span className="rounded-full bg-light-surface-container px-2.5 py-0.5 font-mono text-mono-sm text-light-on-surface-variant">
+                {historyItems.length} entr{historyItems.length === 1 ? "y" : "ies"}
+              </span>
+            </div>
+
+            {historyItems.length === 0 ? (
+              <p className="font-body text-body-md text-light-on-surface-variant">No history recorded yet.</p>
+            ) : (
+              <div className="flex max-h-[420px] flex-col gap-2 overflow-y-auto pr-0.5">
+                {historyItems.map((item) => (
+                  <div key={item.key} className="flex flex-col gap-1 rounded-md bg-light-surface-container-low p-gutter-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-title text-label-lg text-light-on-surface">{item.title}</span>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-mono-sm ${historyKindPill(item.kind)}`}>
+                        {item.kind}
+                      </span>
+                    </div>
+                    <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+                      {formatDateTime(item.at)} · {item.actor}
+                    </span>
+                    {item.body && (
+                      <span className="break-words font-label text-label-sm text-light-on-surface-variant">
+                        {item.body}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Repair Evidence */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-headline text-title-md text-light-on-surface">Repair evidence</h2>
+                <p className="text-balance font-label text-label-sm text-light-on-surface-variant">
+                  Photos of completed work or verification.
+                </p>
+              </div>
+              <input
+                ref={evidenceInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                onChange={handleEvidenceSelected}
+              />
+              <button
+                type="button"
+                disabled={busy === "evidence"}
+                onClick={() => evidenceInputRef.current?.click()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-body-md" aria-hidden="true">upload</span>
+                <span>{busy === "evidence" ? "Uploading…" : "Upload"}</span>
+              </button>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="evidence-type" className="font-label text-label-sm text-light-on-surface">
+                Evidence type
+              </label>
+              <select
+                id="evidence-type"
+                value={evidenceType}
+                onChange={(event) => setEvidenceType(event.target.value as EvidenceType)}
+                className={fieldClass}
+              >
+                {(Object.keys(EVIDENCE_TYPE_LABELS) as EvidenceType[]).map((value) => (
+                  <option key={value} value={value}>{EVIDENCE_TYPE_LABELS[value]}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="evidence-note" className="font-label text-label-sm text-light-on-surface">
+                Note
+              </label>
+              <input
+                id="evidence-note"
+                type="text"
+                placeholder="Example: Pothole filled with hot mix."
+                value={evidenceNote}
+                onChange={(event) => setEvidenceNote(event.target.value)}
+                maxLength={1000}
+                className={fieldClass}
+              />
+            </div>
+
+            {ticket.evidence.length === 0 ? (
+              <span className="font-label text-label-sm text-light-on-surface-variant">
+                No repair evidence uploaded yet.
+              </span>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                {ticket.evidence.map((item) => (
+                  <a
+                    key={item.id}
+                    href={resolveMediaUrl(item.url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-low"
+                  >
+                    <img
+                      src={resolveMediaUrl(item.url)}
+                      alt={item.original_filename ?? "Repair evidence"}
+                      className="h-24 w-full object-cover"
+                      loading="lazy"
+                    />
+                    <div className="px-2 py-1">
+                      <p className="truncate font-label text-[11px] text-light-on-surface">
+                        {EVIDENCE_TYPE_LABELS[item.evidence_type]}
+                      </p>
+                      <p className="font-mono text-[10px] text-light-on-surface-variant">
+                        {formatDateTime(item.created_at)}
+                      </p>
+                    </div>
+                  </a>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Escalate Ticket */}
+          {!terminal && (
+            <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-error bg-light-surface-container-lowest p-gutter-md shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-headline text-title-md text-light-error">Escalate ticket</h2>
+                  <p className="text-balance font-label text-label-sm text-light-on-surface-variant">
+                    Moves ticket to critical priority and alerts the ward lead.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowEscalate((value) => !value)}
+                  className="shrink-0 rounded-full bg-light-error-container px-3.5 py-1.5 font-label text-label-sm text-light-on-error-container transition-opacity hover:opacity-90"
+                >
+                  {showEscalate ? "Close" : "Escalate"}
+                </button>
+              </div>
+              {showEscalate && (
+                <form onSubmit={handleEscalate} className="flex flex-col gap-2.5 border-t border-light-outline-variant pt-2.5">
+                  <Alert tone="warning">This sets severity and priority to critical.</Alert>
+                  <textarea
+                    rows={2}
+                    value={escalateReason}
+                    onChange={(event) => setEscalateReason(event.target.value)}
+                    placeholder="Example: Water main leak is making the road cave in."
+                    maxLength={255}
+                    required
+                    className={fieldClass}
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy === "escalate"}
+                    className="w-full rounded-full bg-light-error px-4 py-2 font-label text-label-sm text-light-on-error disabled:opacity-60"
+                  >
+                    {busy === "escalate" ? "Escalating…" : "Confirm escalation"}
+                  </button>
+                </form>
+              )}
+            </section>
+          )}
+        </aside>
       </div>
     </div>
   );

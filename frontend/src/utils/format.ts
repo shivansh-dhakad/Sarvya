@@ -20,6 +20,15 @@ export function formatDate(value?: string | null): string {
   return date.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
 }
 
+export function formatDuration(hours?: number | null): string {
+  if (hours == null || Number.isNaN(hours)) return "—";
+  if (hours < 1) return `${Math.round(hours * 60)} min`;
+  if (hours < 24) return `${Math.round(hours)} h`;
+  const days = Math.floor(hours / 24);
+  const restHours = Math.round(hours - days * 24);
+  return restHours > 0 ? `${days} d ${restHours} h` : `${days} d`;
+}
+
 export function formatCoords(location?: GeoPoint | null): string {
   if (!location) return "—";
   return `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`;

@@ -5,7 +5,9 @@ import type {
   Hotspot,
   HotspotDetectionResult,
   Paged,
+  RepairTeam,
   RoadSegment,
+  TicketSummary,
   ScoringConfiguration,
   ScoringFactor,
   ScoringMeta,
@@ -117,6 +119,29 @@ export const hotspotsService = {
   },
   async detect(jurisdictionId?: string): Promise<HotspotDetectionResult> {
     return unwrap(api.post<ApiEnvelope<HotspotDetectionResult>>("/hotspots/detect", jurisdictionId ? { jurisdiction_id: jurisdictionId } : {}));
+  },
+  async tickets(id: string): Promise<TicketSummary[]> {
+    return unwrap(api.get<ApiEnvelope<TicketSummary[]>>(`/hotspots/${id}/tickets`));
+  },
+};
+
+export const teamsService = {
+  async list(params: { jurisdiction_id?: string; include_inactive?: boolean } = {}): Promise<RepairTeam[]> {
+    return unwrap(api.get<ApiEnvelope<RepairTeam[]>>(`/teams${buildQuery({ ...params })}`));
+  },
+  async create(input: {
+    name: string;
+    lead_user_id: string;
+    jurisdiction_id?: string;
+    contact_name?: string;
+    contact_phone?: string;
+    contact_email?: string;
+    specializations?: string[];
+  }): Promise<RepairTeam> {
+    return unwrap(api.post<ApiEnvelope<RepairTeam>>("/teams", input));
+  },
+  async update(id: string, payload: Record<string, unknown>): Promise<RepairTeam> {
+    return unwrap(api.patch<ApiEnvelope<RepairTeam>>(`/teams/${id}`, payload));
   },
 };
 

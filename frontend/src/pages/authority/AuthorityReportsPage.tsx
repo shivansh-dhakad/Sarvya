@@ -1,25 +1,39 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
-import { InboxIcon, SearchIcon, TicketIcon } from "../../components/Icons";
-import { DetailRow, ReportStatusBadge, SeverityBadge } from "../../components/DomainBadges";
+import { Link, useNavigate } from "react-router-dom";
+import { InboxIcon } from "../../components/Icons";
 import { Alert } from "../../components/ui/Alert";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { EmptyState, PageHeader, Pagination } from "../../components/ui/Misc";
+import { EmptyState, Pagination } from "../../components/ui/Misc";
 import { InlineLoader } from "../../components/ui/Spinner";
-import { TBody, TD, TH, THead, TR, Table } from "../../components/ui/Table";
 import { useApi } from "../../hooks/useApi";
+import { useAuth } from "../../hooks/useAuth";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useToast } from "../../hooks/useToast";
 import { getApiErrorMessage, resolveMediaUrl } from "../../services/api";
 import { reportsService } from "../../services/reports.service";
 import { ticketsService } from "../../services/tickets.service";
-import { DAMAGE_TYPE_LABELS, REPORT_STATUS_LABELS } from "../../utils/constants";
+import { DAMAGE_TYPE_LABELS, REPORT_STATUS_LABELS, SEVERITY_LABELS } from "../../utils/constants";
 import { formatCoords, formatDateTime } from "../../utils/format";
 import type { ReportStatus } from "../../types";
 
+function reportStatusClasses(status: ReportStatus): string {
+  if (status === "under_review" || status === "submitted") {
+    return "bg-warning-container text-on-warning-container";
+  }
+  if (status === "linked_to_ticket") {
+    return "bg-light-secondary-container text-light-on-secondary-container";
+  }
+  if (status === "resolved") {
+    return "bg-success-container text-on-success-container";
+  }
+  if (status === "rejected") {
+    return "bg-light-error-container text-light-on-error-container";
+  }
+  return "bg-light-surface-container text-light-on-surface-variant";
+}
+
 export function AuthorityReportsPage() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { success, error: toastError } = useToast();
 
   const [searchInput, setSearchInput] = useState("");
@@ -41,6 +55,8 @@ export function AuthorityReportsPage() {
   );
 
   const report = detail.data;
+  const items = list.data?.items ?? [];
+  const totalReports = list.data?.pagination.total ?? 0;
 
   const run = async (key: string, action: () => Promise<unknown>) => {
     setBusy(key);
@@ -84,38 +100,57 @@ export function AuthorityReportsPage() {
     review("rejected", rejectReason.trim() || undefined);
   };
 
-  return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow="Intake"
-        title="Citizen reports"
-        description="Review incoming reports and turn verified damage into maintenance tickets."
-      />
+  const wardLabel = user?.jurisdiction ? user.jurisdiction.name.toUpperCase() : "ALL WARDS";
+  const needsVerifyCount = items.filter((item) => item.requires_manual_review || item.status === "submitted").length;
 
-      <Card>
-        <CardBody className="grid gap-3 md:grid-cols-[1fr_220px]">
-          <div className="relative">
-            <SearchIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(event) => {
-                setSearchInput(event.target.value);
-                setPage(1);
-              }}
-              placeholder="Search reference or description"
-              aria-label="Search reports"
-              className="block h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 shadow-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
-            />
-          </div>
+  return (
+    <div className="flex flex-col gap-gutter-md">
+      {/* Dark-Teal Header Strip */}
+      <section className="flex flex-col gap-gutter-sm rounded-lg bg-light-primary p-gutter-md text-light-on-primary shadow-sm md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-0.5">
+          <span className="font-mono text-mono-sm uppercase text-light-on-primary-container">
+            INTAKE · {wardLabel}
+          </span>
+          <h1 className="font-headline text-headline-lg text-light-on-primary">Citizen reports</h1>
+          <p className="font-body text-body-md text-light-on-primary-container">
+            Review incoming submissions and inspect AI-verified damage linked to maintenance tickets.
+          </p>
+        </div>
+        <span className="self-start rounded-full bg-light-primary-container px-3 py-1 font-mono text-mono-sm text-light-on-primary md:self-center">
+          {totalReports} report{totalReports === 1 ? "" : "s"} · {needsVerifyCount} need verify
+        </span>
+      </section>
+
+      {/* Compact Search & Filter Bar */}
+      <section className="grid grid-cols-1 items-center gap-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm md:grid-cols-12">
+        <div className="relative flex items-center md:col-span-9">
+          <span
+            className="material-symbols-outlined pointer-events-none absolute left-3 text-title-md text-light-on-surface-variant"
+            aria-hidden="true"
+          >
+            search
+          </span>
+          <input
+            type="search"
+            value={searchInput}
+            onChange={(event) => {
+              setSearchInput(event.target.value);
+              setPage(1);
+            }}
+            placeholder="Search reference ID, road, or description..."
+            aria-label="Search reports"
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-low py-1.5 pl-9 pr-3 font-body text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
+          />
+        </div>
+        <div className="md:col-span-3">
           <select
-            aria-label="Filter reports by status"
+            aria-label="Status filter"
             value={status}
             onChange={(event) => {
               setStatus(event.target.value);
               setPage(1);
             }}
-            className="block h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface focus:border-light-primary focus:outline-none focus:ring-2 focus:ring-light-primary/20"
           >
             <option value="">All statuses</option>
             {(Object.keys(REPORT_STATUS_LABELS) as ReportStatus[]).map((value) => (
@@ -124,166 +159,261 @@ export function AuthorityReportsPage() {
               </option>
             ))}
           </select>
-        </CardBody>
-      </Card>
+        </div>
+      </section>
 
       {list.error && <Alert tone="error">{list.error}</Alert>}
 
-      <div className="grid gap-5 xl:grid-cols-[1.35fr_1fr]">
-        <div className="space-y-4">
+      {/* Master-Detail Split: Reports Table (7 cols) + Compact Report Inspector (5 cols) */}
+      <section className="grid grid-cols-1 items-start gap-gutter-md lg:grid-cols-12">
+        {/* Left: Compact Reports Table (7 cols) */}
+        <div className="flex flex-col overflow-hidden rounded-lg border border-light-outline-variant bg-light-surface-container-lowest shadow-sm lg:col-span-7">
           {list.loading ? (
-            <InlineLoader label="Loading reports…" />
-          ) : !list.data || list.data.items.length === 0 ? (
-            <EmptyState
-              icon={<InboxIcon className="h-5 w-5" />}
-              title="No reports found"
-              description="Reports submitted by citizens in your jurisdiction appear here."
-            />
+            <div className="p-6">
+              <InlineLoader label="Loading reports…" />
+            </div>
+          ) : !list.data || items.length === 0 ? (
+            <div className="p-6">
+              <EmptyState
+                icon={<InboxIcon className="h-5 w-5" />}
+                title="No reports found"
+                description="Reports submitted by citizens in your jurisdiction appear here."
+              />
+            </div>
           ) : (
             <>
-              <Table>
-                <THead>
-                  <TR>
-                    <TH>Reference</TH>
-                    <TH>Damage</TH>
-                    <TH>Reporter</TH>
-                    <TH>Submitted</TH>
-                    <TH>Status</TH>
-                  </TR>
-                </THead>
-                <TBody>
-                  {list.data.items.map((item) => (
-                    <TR
-                      key={item.id}
-                      onClick={() => setSelectedId(item.id)}
-                      className={selectedId === item.id ? "bg-brand-50/60" : ""}
-                    >
-                      <TD className="whitespace-nowrap font-semibold text-slate-900">{item.reference_code}</TD>
-                      <TD>
-                        <p className="text-sm">{DAMAGE_TYPE_LABELS[item.damage_type]}</p>
-                        {item.severity_claim && <SeverityBadge severity={item.severity_claim} />}
-                      </TD>
-                      <TD className="whitespace-nowrap text-sm">{item.reporter?.full_name ?? "—"}</TD>
-                      <TD className="whitespace-nowrap text-xs text-slate-500">{formatDateTime(item.submitted_at)}</TD>
-                      <TD>
-                        <ReportStatusBadge status={item.status} />
-                      </TD>
-                    </TR>
-                  ))}
-                </TBody>
-              </Table>
-              <Pagination
-                page={list.data.pagination.page}
-                pages={list.data.pagination.pages}
-                total={list.data.pagination.total}
-                onChange={setPage}
-              />
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-light-outline-variant bg-light-surface-container-low">
+                      <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Reference</th>
+                      <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">AI Detection</th>
+                      <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Location</th>
+                      <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Submitted</th>
+                      <th className="px-3 py-2.5 font-label text-label-sm uppercase text-light-on-surface-variant">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-light-outline-variant">
+                    {items.map((item) => {
+                      const active = selectedId === item.id;
+                      const badgeLabel = item.ticket
+                        ? `Linked · ${item.ticket.ticket_number}`
+                        : item.requires_manual_review
+                          ? "Needs verify"
+                          : REPORT_STATUS_LABELS[item.status];
+                      return (
+                        <tr
+                          key={item.id}
+                          onClick={() => {
+                            setSelectedId(item.id);
+                            setShowReject(false);
+                          }}
+                          className={`cursor-pointer transition-colors ${active ? "bg-light-surface-container-low" : "hover:bg-light-surface-container-low/70"}`}
+                        >
+                          <td className={`whitespace-nowrap px-3 py-2.5 font-mono text-mono-sm tabular-nums ${active ? "text-light-primary" : "text-light-on-surface"}`}>
+                            {item.reference_code}
+                          </td>
+                          <td className="px-3 py-2.5 font-label text-label-sm text-light-on-surface">
+                            {DAMAGE_TYPE_LABELS[item.damage_type]}
+                          </td>
+                          <td className="max-w-[160px] truncate px-3 py-2.5 font-label text-label-sm text-light-on-surface">
+                            {item.road_segment?.name ?? item.address_text ?? item.jurisdiction?.name ?? "—"}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+                            {formatDateTime(item.submitted_at)}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <span className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 font-label text-label-sm ${reportStatusClasses(item.status)}`}>
+                              {badgeLabel}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="border-t border-light-outline-variant bg-light-surface-container-low px-3 py-2">
+                <span className="font-label text-label-sm text-light-on-surface-variant">
+                  Showing {items.length} of {totalReports} report{totalReports === 1 ? "" : "s"}
+                </span>
+              </div>
             </>
           )}
         </div>
 
-        <div className="xl:sticky xl:top-6 xl:self-start">
+        {/* Right: Compact Inspector Card (5 cols) */}
+        <aside className="flex flex-col gap-3 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm lg:sticky lg:top-6 lg:col-span-5">
           {!selectedId ? (
-            <Card>
-              <CardBody>
-                <EmptyState
-                  icon={<InboxIcon className="h-5 w-5" />}
-                  title="Select a report"
-                  description="Choose a report from the list to review its evidence and take action."
-                />
-              </CardBody>
-            </Card>
+            <div className="py-8">
+              <EmptyState
+                icon={<InboxIcon className="h-5 w-5" />}
+                title="Select a report"
+                description="Choose a report from the list to inspect AI details, photos, and take action."
+              />
+            </div>
           ) : detail.loading ? (
-            <InlineLoader label="Loading report…" />
+            <div className="py-8">
+              <InlineLoader label="Loading report…" />
+            </div>
           ) : detail.error || !report ? (
             <Alert tone="error">{detail.error ?? "Report not found."}</Alert>
           ) : (
-            <Card>
-              <CardHeader
-                title={`Report ${report.reference_code}`}
-                description={`${report.reporter?.full_name ?? "Citizen"} · ${report.reporter?.email ?? ""}`}
-                action={<ReportStatusBadge status={report.status} />}
-              />
-              <CardBody className="space-y-4">
-                <p className="text-sm leading-relaxed text-slate-800">{report.description}</p>
-                <dl className="divide-y divide-slate-100">
-                  <DetailRow label="Damage type">{DAMAGE_TYPE_LABELS[report.damage_type]}</DetailRow>
-                  <DetailRow label="Claimed severity">{report.severity_claim ?? "Not stated"}</DetailRow>
-                  <DetailRow label="Area">{report.jurisdiction ? `${report.jurisdiction.name} (${report.jurisdiction.code})` : "—"}</DetailRow>
-                  <DetailRow label="Address">{report.address_text || "—"}</DetailRow>
-                  <DetailRow label="Coordinates">{formatCoords(report.location)}</DetailRow>
-                  <DetailRow label="Submitted">{formatDateTime(report.submitted_at)}</DetailRow>
-                  {report.ticket && (
-                    <DetailRow label="Ticket">
-                      <span className="font-medium text-brand-700">{report.ticket.ticket_number}</span>
-                    </DetailRow>
+            <>
+              <div className="flex items-start justify-between gap-2 border-b border-light-outline-variant pb-2">
+                <div className="flex min-w-0 flex-col">
+                  <span className="font-headline text-title-md text-light-on-surface">
+                    Report {report.reference_code}
+                  </span>
+                  <span className="truncate font-label text-label-sm text-light-on-surface-variant">
+                    {report.address_text || report.jurisdiction?.name || "Location not recorded"}
+                  </span>
+                </div>
+                <span className={`shrink-0 rounded-full px-2 py-0.5 font-label text-label-sm ${reportStatusClasses(report.status)}`}>
+                  {REPORT_STATUS_LABELS[report.status]}
+                </span>
+              </div>
+
+              {/* 2-Column Compact Metadata Grid */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">Damage Type</span>
+                  <span className="truncate font-title text-label-lg text-light-on-surface">
+                    {DAMAGE_TYPE_LABELS[report.damage_type]}
+                  </span>
+                </div>
+                <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">Claimed Severity</span>
+                  <span className="font-title text-label-lg text-light-tertiary-container">
+                    {report.severity_claim ? SEVERITY_LABELS[report.severity_claim] : "Not stated"}
+                  </span>
+                </div>
+                <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">Reporter</span>
+                  <span className="truncate font-title text-label-lg text-light-on-surface">
+                    {report.reporter?.full_name ?? "Citizen"}
+                  </span>
+                </div>
+                <div className="flex flex-col rounded-md bg-light-surface-container-low p-2">
+                  <span className="font-label text-label-sm text-light-on-surface-variant">Coordinates</span>
+                  <span className="truncate font-mono text-mono-sm tabular-nums text-light-on-surface">
+                    {formatCoords(report.location)}
+                  </span>
+                </div>
+              </div>
+
+              {report.description && (
+                <p className="font-body text-body-md text-light-on-surface-variant">{report.description}</p>
+              )}
+
+              {report.images.length > 0 && (
+                <div className={report.images.length === 1 ? "grid grid-cols-1" : "grid grid-cols-2 gap-2"}>
+                  {report.images.map((image) => (
+                    <a
+                      key={image.id}
+                      href={resolveMediaUrl(image.url)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-low"
+                    >
+                      <img
+                        src={resolveMediaUrl(image.url)}
+                        alt={image.original_filename ?? "Report evidence"}
+                        className={`${report.images.length === 1 ? "h-40" : "h-28"} w-full object-cover`}
+                        loading="lazy"
+                      />
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {report.ticket ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-2.5">
+                  <div className="flex flex-col">
+                    <span className="font-label text-label-sm text-light-on-surface-variant">Linked ticket</span>
+                    <span className="font-mono text-mono-sm text-light-primary">{report.ticket.ticket_number}</span>
+                  </div>
+                  <Link
+                    to={`/authority/tickets/${report.ticket.id}`}
+                    className="shrink-0 rounded-full bg-light-primary px-3.5 py-1.5 font-label text-label-sm text-light-on-primary transition-opacity hover:opacity-90"
+                  >
+                    Open ticket
+                  </Link>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2 border-t border-light-outline-variant pt-2.5">
+                  {report.status !== "withdrawn" && report.status !== "rejected" && report.status !== "resolved" && (
+                    <button
+                      type="button"
+                      disabled={busy === "ticket"}
+                      onClick={createTicketFromReport}
+                      className="w-full rounded-full bg-light-primary px-4 py-2 font-label text-label-sm text-light-on-primary transition-opacity hover:opacity-90 disabled:opacity-60"
+                    >
+                      {busy === "ticket" ? "Creating ticket…" : "Create ticket from report"}
+                    </button>
                   )}
-                </dl>
-
-                {report.images.length > 0 && (
-                  <div className="grid grid-cols-2 gap-2">
-                    {report.images.map((image) => (
-                      <a
-                        key={image.id}
-                        href={resolveMediaUrl(image.url)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="block h-28 overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
+                  <div className="flex flex-wrap gap-2">
+                    {report.status === "submitted" && (
+                      <button
+                        type="button"
+                        disabled={busy === "under_review"}
+                        onClick={() => review("under_review")}
+                        className="rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container-low"
                       >
-                        <img src={resolveMediaUrl(image.url)} alt={image.original_filename ?? "Report evidence"} className="h-full w-full object-cover" loading="lazy" />
-                      </a>
-                    ))}
-                  </div>
-                )}
-
-                {report.ticket ? (
-                  <Alert tone="info">This report is linked to ticket {report.ticket.ticket_number}. Update the ticket instead.</Alert>
-                ) : (
-                  <div className="space-y-3 border-t border-slate-100 pt-4">
-                    {report.status !== "withdrawn" && report.status !== "rejected" && report.status !== "resolved" && (
-                      <Button fullWidth loading={busy === "ticket"} onClick={createTicketFromReport}>
-                        <TicketIcon className="h-4 w-4" />
-                        Create ticket from report
-                      </Button>
+                        Mark under review
+                      </button>
                     )}
-                    <div className="flex flex-wrap gap-2">
-                      {report.status === "submitted" && (
-                        <Button variant="secondary" size="sm" loading={busy === "under_review"} onClick={() => review("under_review")}>
-                          Mark under review
-                        </Button>
-                      )}
-                      {report.status !== "rejected" && report.status !== "resolved" && report.status !== "withdrawn" && (
-                        <Button variant="secondary" size="sm" onClick={() => setShowReject((value) => !value)}>
-                          Reject
-                        </Button>
-                      )}
-                    </div>
-                    {showReject && (
-                      <form onSubmit={submitRejection} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                        <label htmlFor="reject-reason" className="block text-xs font-medium text-slate-700">
-                          Reason for rejection
-                        </label>
-                        <textarea
-                          id="reject-reason"
-                          rows={2}
-                          value={rejectReason}
-                          onChange={(event) => setRejectReason(event.target.value)}
-                          maxLength={255}
-                          className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25"
-                          placeholder="Example: The photo does not show road damage."
-                        />
-                        <Button type="submit" variant="danger" size="sm" loading={busy === "rejected"}>
-                          Confirm rejection
-                        </Button>
-                      </form>
+                    {report.status !== "rejected" && report.status !== "resolved" && report.status !== "withdrawn" && (
+                      <button
+                        type="button"
+                        onClick={() => setShowReject((value) => !value)}
+                        className="rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3.5 py-1.5 font-label text-label-sm text-light-error hover:bg-light-error-container"
+                      >
+                        Reject
+                      </button>
                     )}
                   </div>
-                )}
-              </CardBody>
-            </Card>
+                  {showReject && (
+                    <form
+                      onSubmit={submitRejection}
+                      className="flex flex-col gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-2.5"
+                    >
+                      <label htmlFor="reject-reason" className="font-label text-label-sm text-light-on-surface">
+                        Reason for rejection
+                      </label>
+                      <textarea
+                        id="reject-reason"
+                        rows={2}
+                        value={rejectReason}
+                        onChange={(event) => setRejectReason(event.target.value)}
+                        maxLength={255}
+                        className="w-full rounded-md border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface"
+                        placeholder="Example: Photo does not show road damage."
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy === "rejected"}
+                        className="self-end rounded-full bg-light-error px-3.5 py-1 font-label text-label-sm text-light-on-error disabled:opacity-60"
+                      >
+                        {busy === "rejected" ? "Rejecting…" : "Confirm rejection"}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </>
           )}
-        </div>
-      </div>
+        </aside>
+      </section>
+
+      {list.data && list.data.pagination.pages > 1 && (
+        <Pagination
+          page={list.data.pagination.page}
+          pages={list.data.pagination.pages}
+          total={list.data.pagination.total}
+          onChange={setPage}
+        />
+      )}
     </div>
   );
 }

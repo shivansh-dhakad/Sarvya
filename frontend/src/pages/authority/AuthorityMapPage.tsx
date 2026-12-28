@@ -1,143 +1,131 @@
-import { useMemo, useState } from "react";
-import { MapIcon, MapPinIcon } from "../../components/Icons";
-import { MapPanel, type MapMarker } from "../../components/MapPanel";
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { MapIcon } from "../../components/Icons";
+import { AuthorityGisMap } from "../../components/authority/AuthorityGisMap";
 import { Alert } from "../../components/ui/Alert";
-import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
-import { Card, CardBody, CardHeader } from "../../components/ui/Card";
-import { EmptyState, PageHeader } from "../../components/ui/Misc";
+import { EmptyState } from "../../components/ui/Misc";
 import { InlineLoader } from "../../components/ui/Spinner";
 import { useApi } from "../../hooks/useApi";
+import { useAuth } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { getApiErrorMessage } from "../../services/api";
-import { dashboardService } from "../../services/dashboard.service";
 import { hotspotsService } from "../../services/admin.service";
-import { PRIORITY_LABELS, TICKET_STATUS_LABELS } from "../../utils/constants";
+import { dashboardService, type AuthorityMapParams } from "../../services/dashboard.service";
+import { DAMAGE_TYPE_LABELS, PRIORITY_LABELS, TICKET_STATUS_LABELS } from "../../utils/constants";
 import { formatDateTime } from "../../utils/format";
-import type { Hotspot } from "../../types";
+import type { AuthorityMapTicket, Hotspot, TicketPriority, TicketStatus } from "../../types";
 
-const hotspotTone = { active: "danger", monitoring: "warning", resolved: "success" } as const;
-
-function HotspotFact({ label, value }: { label: string; value: string | number | null | undefined }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
-      <p className="mt-0.5 text-sm font-medium text-slate-900">{value === null || value === undefined || value === "" ? "—" : value}</p>
-    </div>
-  );
+function hotspotBadge(hotspot: Hotspot): { label: string; classes: string } {
+  if (hotspot.severity === "high" || hotspot.status === "active") {
+    return { label: "P1", classes: "bg-light-error-container text-light-on-error-container" };
+  }
+  if (hotspot.status === "monitoring") {
+    return { label: "P2", classes: "bg-warning-container text-on-warning-container" };
+  }
+  return { label: "OK", classes: "bg-success-container text-on-success-container" };
 }
 
-function HotspotDetails({ hotspot }: { hotspot: Hotspot }) {
-  const boundary = hotspot.boundary;
-  const ringCount = boundary && Array.isArray(boundary.coordinates) && Array.isArray(boundary.coordinates[0])
-    ? (boundary.coordinates[0] as unknown[]).length
-    : 0;
-
-  return (
-    <div className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-white p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[11px] text-slate-500">Zone {hotspot.id}</span>
-        <Badge tone={hotspotTone[hotspot.status]}>{hotspot.status}</Badge>
-        {hotspot.severity === "high" ? <Badge tone="danger">High severity</Badge> : <Badge tone="neutral">Normal severity</Badge>}
-      </div>
-
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-        <HotspotFact label="Risk score" value={hotspot.risk_score != null ? `${hotspot.risk_score} / 100` : null} />
-        <HotspotFact label="Unique reporters" value={hotspot.unique_reporter_count ?? 0} />
-        <HotspotFact label="Distinct tickets" value={hotspot.distinct_ticket_count ?? hotspot.ticket_count} />
-        <HotspotFact label="Critical tickets" value={hotspot.critical_ticket_count ?? 0} />
-        <HotspotFact label="Active reports" value={hotspot.active_report_count ?? hotspot.report_count} />
-        <HotspotFact label="Total reports" value={hotspot.report_count} />
-        <HotspotFact
-          label="Average priority"
-          value={hotspot.avg_priority_score != null ? `${hotspot.avg_priority_score} / 100` : null}
-        />
-        <HotspotFact
-          label="Maximum priority"
-          value={hotspot.max_priority_score != null ? `${hotspot.max_priority_score} / 100` : null}
-        />
-        <HotspotFact
-          label="Center"
-          value={hotspot.center ? `${hotspot.center.latitude.toFixed(5)}, ${hotspot.center.longitude.toFixed(5)}` : null}
-        />
-        <HotspotFact label="Radius" value={hotspot.radius_m != null ? `${hotspot.radius_m} m` : null} />
-        <HotspotFact label="Window" value={hotspot.window_days != null ? `${hotspot.window_days} days` : null} />
-        <HotspotFact label="Config version" value={hotspot.config_version != null ? `v${hotspot.config_version}` : null} />
-      </div>
-
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500">
-        <span>Boundary: {boundary ? `${boundary.type} (${ringCount} points)` : "Not recorded"}</span>
-        <span>First detected: {formatDateTime(hotspot.first_detected_at ?? hotspot.created_date ?? hotspot.created_at)}</span>
-        <span>Last detected: {formatDateTime(hotspot.last_detected_at)}</span>
-        <span>Jurisdiction: {hotspot.jurisdiction?.name ?? "—"}</span>
-      </div>
-    </div>
-  );
+function ticketPriorityPill(priority: TicketPriority): { label: string; classes: string } {
+  if (priority === "critical") return { label: "P1 Critical", classes: "bg-light-error-container text-light-on-error-container" };
+  if (priority === "high") return { label: "P2 High", classes: "bg-warning-container text-on-warning-container" };
+  if (priority === "medium") return { label: "P3 Medium", classes: "bg-light-secondary-container text-light-on-secondary-container" };
+  return { label: "P4 Low", classes: "bg-light-surface-container text-light-on-surface-variant" };
 }
 
 export function AuthorityMapPage() {
+  const { user } = useAuth();
   const { success, error: toastError } = useToast();
-  const dashboard = useApi(() => dashboardService.authority(), []);
-  const hotspots = useApi(() => hotspotsService.list({ per_page: 50 }), []);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [priority, setPriority] = useState("");
+  const [damageType, setDamageType] = useState("");
+  const [status, setStatus] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [ward, setWard] = useState("");
+  const [hotspotStatus, setHotspotStatus] = useState("");
+  const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(null);
+  const [selectedTicket, setSelectedTicket] = useState<AuthorityMapTicket | null>(null);
   const [detecting, setDetecting] = useState(false);
+  const [layers, setLayers] = useState({ tickets: true, hotspots: true, roads: true, boundaries: true });
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const ticketMarkers: MapMarker[] = useMemo(
-    () =>
-      (dashboard.data?.map_points ?? []).map((point) => ({
-        id: `ticket-${point.id}`,
-        latitude: point.location.latitude,
-        longitude: point.location.longitude,
-        label: `${point.ticket_number} · ${point.title}`,
-        description: `${TICKET_STATUS_LABELS[point.status]} · ${PRIORITY_LABELS[point.priority]} priority${
-          point.priority_score != null ? ` · score ${point.priority_score}` : ""
-        }`,
-        tone:
-          point.priority === "critical"
-            ? "danger"
-            : point.priority === "high"
-              ? "warning"
-              : point.status === "resolved"
-                ? "success"
-                : "brand",
-        href: `/authority/tickets/${point.id}`,
-      })),
-    [dashboard.data],
+  const params: AuthorityMapParams = {
+    priority: priority || undefined,
+    damage_type: damageType || undefined,
+    status: status || undefined,
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+    ward: ward || undefined,
+    hotspot_status: hotspotStatus || undefined,
+  };
+
+  const { data, loading, error, reload } = useApi(
+    () => dashboardService.authorityMap(params),
+    [priority, damageType, status, dateFrom, dateTo, ward, hotspotStatus, refreshTick],
   );
 
-  const hotspotMarkers: MapMarker[] = useMemo(
-    () =>
-      (hotspots.data?.items ?? [])
-        .filter((hotspot) => hotspot.center !== null)
-        .map((hotspot) => ({
-          id: `hotspot-${hotspot.id}`,
-          latitude: hotspot.center!.latitude,
-          longitude: hotspot.center!.longitude,
-          label: `Hotspot: ${hotspot.name}`,
-          description: `${hotspot.status}${hotspot.severity === "high" ? " · HIGH severity" : ""} · risk ${
-            hotspot.risk_score ?? "—"
-          } · ${hotspot.unique_reporter_count ?? 0} reporters · ${hotspot.distinct_ticket_count ?? hotspot.ticket_count} tickets`,
-          tone: hotspot.severity === "high" ? "danger" : "neutral",
-        })),
-    [hotspots.data],
+  const hotspotTickets = useApi(
+    () => (selectedHotspotId ? hotspotsService.tickets(selectedHotspotId) : Promise.resolve([])),
+    [selectedHotspotId, refreshTick],
   );
 
-  const markers = useMemo(() => [...ticketMarkers, ...hotspotMarkers], [ticketMarkers, hotspotMarkers]);
-  const loading = dashboard.loading || hotspots.loading;
-  const error = dashboard.error || hotspots.error;
-  const items = hotspots.data?.items ?? [];
-  const selected = items.find((item) => item.id === selectedId) ?? items[0] ?? null;
+  useEffect(() => {
+    const onRealtime = () => setRefreshTick((value) => value + 1);
+    window.addEventListener("authority:realtime", onRealtime);
+    return () => window.removeEventListener("authority:realtime", onRealtime);
+  }, []);
+
+  const selectedHotspot: Hotspot | null = useMemo(
+    () => (data?.hotspots ?? []).find((hotspot) => hotspot.id === selectedHotspotId) ?? null,
+    [data, selectedHotspotId],
+  );
+
+  const wardOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    if (user?.jurisdiction) map.set(user.jurisdiction.id, `${user.jurisdiction.name} (${user.jurisdiction.code})`);
+    (data?.jurisdictions ?? []).forEach((jurisdiction) => {
+      map.set(jurisdiction.id, `${jurisdiction.name} (${jurisdiction.code})`);
+    });
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [data, user]);
+
+  const mapData = useMemo(() => {
+    if (!data) return { tickets: [], hotspots: [], road_segments: [], jurisdictions: [] };
+    return {
+      tickets: layers.tickets ? data.tickets : [],
+      hotspots: layers.hotspots ? data.hotspots : [],
+      road_segments: layers.roads ? data.road_segments : [],
+      jurisdictions: layers.boundaries ? data.jurisdictions : [],
+    };
+  }, [data, layers]);
+
+  const hasFilters = Boolean(priority || damageType || status || dateFrom || dateTo || ward || hotspotStatus);
+
+  const resetFilters = () => {
+    setPriority("");
+    setDamageType("");
+    setStatus("");
+    setDateFrom("");
+    setDateTo("");
+    setWard("");
+    setHotspotStatus("");
+  };
+
+  const selectHotspot = (hotspot: Hotspot) => {
+    setSelectedTicket(null);
+    setSelectedHotspotId((current) => (current === hotspot.id ? null : hotspot.id));
+  };
+
+  const selectTicket = (ticket: AuthorityMapTicket) => {
+    setSelectedHotspotId(null);
+    setSelectedTicket(ticket);
+  };
 
   const runDetection = async () => {
     setDetecting(true);
     try {
       const result = await hotspotsService.detect();
-      success(
-        `Detection complete: ${result.detected} hotspot(s), ${result.high_severity} high severity ` +
-          `(threshold ${result.escalation_threshold_reporters} reporters within ${result.hotspot_radius_m} m).`,
-      );
-      hotspots.reload();
-      dashboard.reload();
+      success(`Hotspot check done: ${result.detected} hotspot(s), ${result.high_severity} high severity.`);
+      setRefreshTick((value) => value + 1);
     } catch (err) {
       toastError(getApiErrorMessage(err, "Could not run hotspot detection."));
     } finally {
@@ -145,113 +133,399 @@ export function AuthorityMapPage() {
     }
   };
 
+  const hotspots = data?.hotspots ?? [];
+  const tickets = data?.tickets ?? [];
+  const roadSegments = data?.road_segments ?? [];
+  const wardLabel = user?.jurisdiction ? user.jurisdiction.name.toUpperCase() : "ALL WARDS";
+
+  const topRoad = useMemo(() => {
+    const counts = new Map<string, number>();
+    tickets.forEach((t) => {
+      const name = t.road_segment?.name;
+      if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+    });
+    let best: { name: string; count: number } | null = null;
+    counts.forEach((count, name) => {
+      if (!best || count > best.count) best = { name, count };
+    });
+    return best as { name: string; count: number } | null;
+  }, [tickets]);
+
   return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow="Geography"
-        title="Map and hotspots"
-        description="Ticket locations in your jurisdiction, ranked by priority score, plus detected hotspots with area details."
-        actions={
-          <Button variant="secondary" loading={detecting} onClick={runDetection}>
-            <MapPinIcon className="h-4 w-4" />
-            Run detection
-          </Button>
-        }
-      />
+    <div className="flex flex-col gap-gutter-md">
+      {/* Dark-Teal Header Strip */}
+      <section className="flex flex-col gap-gutter-sm rounded-lg bg-light-primary p-gutter-md text-light-on-primary shadow-sm md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-0.5">
+          <span className="font-mono text-mono-sm uppercase text-light-on-primary-container">
+            GEOGRAPHY · {wardLabel}
+          </span>
+          <h1 className="font-headline text-headline-lg text-light-on-primary">GIS map and hotspots</h1>
+          <p className="font-body text-body-md text-light-on-primary-container">
+            Damage tickets, hotspot zones, road segments, and ward boundaries in one spatial view.
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={detecting}
+            onClick={runDetection}
+            className="inline-flex items-center gap-1.5 rounded-full bg-warning-container px-3.5 py-2 font-label text-label-sm text-on-warning-container transition-opacity hover:opacity-90 disabled:opacity-60"
+          >
+            <span className="material-symbols-outlined text-body-md" aria-hidden="true">radar</span>
+            <span>{detecting ? "Checking…" : "Run hotspot check"}</span>
+          </button>
+          <Link
+            to="/authority/tickets"
+            className="inline-flex items-center gap-1.5 rounded-full bg-light-primary-container px-3.5 py-2 font-label text-label-sm text-light-on-primary transition-opacity hover:opacity-90"
+          >
+            <span>Priority queue</span>
+          </Link>
+        </div>
+      </section>
 
-      {error && <Alert tone="error">{error}</Alert>}
+      {/* Compact Spatial Filters + Layer Toggles */}
+      <section className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
+          <select
+            aria-label="Priority"
+            value={priority}
+            onChange={(event) => setPriority(event.target.value)}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface"
+          >
+            <option value="">All priorities</option>
+            {(Object.keys(PRIORITY_LABELS) as TicketPriority[]).map((value) => (
+              <option key={value} value={value}>{PRIORITY_LABELS[value]}</option>
+            ))}
+          </select>
 
-      <div className="grid gap-5 xl:grid-cols-[1.6fr_1fr]">
-        <Card>
-          <CardHeader
-            title="Ticket map"
-            description={`${ticketMarkers.length} tickets · ${hotspotMarkers.length} hotspots with coordinates`}
+          <select
+            aria-label="Damage category"
+            value={damageType}
+            onChange={(event) => setDamageType(event.target.value)}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface"
+          >
+            <option value="">All categories</option>
+            {(Object.keys(DAMAGE_TYPE_LABELS) as (keyof typeof DAMAGE_TYPE_LABELS)[]).map((value) => (
+              <option key={value} value={value}>{DAMAGE_TYPE_LABELS[value]}</option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Ticket status"
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface"
+          >
+            <option value="">All statuses</option>
+            {(Object.keys(TICKET_STATUS_LABELS) as TicketStatus[]).map((value) => (
+              <option key={value} value={value}>{TICKET_STATUS_LABELS[value]}</option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Ward"
+            value={ward}
+            onChange={(event) => setWard(event.target.value)}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface"
+          >
+            <option value="">All wards</option>
+            {wardOptions.map((option) => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Hotspot status"
+            value={hotspotStatus}
+            onChange={(event) => setHotspotStatus(event.target.value)}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1.5 font-body text-body-md text-light-on-surface"
+          >
+            <option value="">All hotspot states</option>
+            <option value="active">Active</option>
+            <option value="monitoring">Monitoring</option>
+            <option value="resolved">Resolved</option>
+          </select>
+
+          <input
+            type="date"
+            aria-label="From date"
+            value={dateFrom}
+            onChange={(event) => setDateFrom(event.target.value)}
+            className="w-full rounded-full border border-light-outline-variant bg-light-surface-container-low px-3 py-1.5 font-mono text-mono-sm text-light-on-surface"
           />
-          <CardBody>
-            {loading ? (
-              <InlineLoader />
-            ) : markers.length === 0 ? (
-              <EmptyState
-                icon={<MapIcon className="h-5 w-5" />}
-                title="Nothing to show on the map"
-                description="Create tickets with a location or add hotspots to see them here."
-              />
-            ) : (
-              <MapPanel markers={markers} height="560px" />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-light-outline-variant pt-1.5">
+          <div className="flex flex-wrap items-center gap-3">
+            {(
+              [
+                ["tickets", `Damage tickets (${tickets.length})`],
+                ["hotspots", `Hotspot zones (${hotspots.length})`],
+                ["roads", `Road segments (${roadSegments.length})`],
+                ["boundaries", "Ward boundary"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="inline-flex cursor-pointer items-center gap-1.5 font-label text-label-sm text-light-on-surface">
+                <input
+                  type="checkbox"
+                  checked={layers[key]}
+                  onChange={(event) => setLayers((current) => ({ ...current, [key]: event.target.checked }))}
+                  className="rounded border-light-outline text-light-primary focus:ring-light-primary"
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+            <input
+              type="date"
+              aria-label="To date"
+              value={dateTo}
+              onChange={(event) => setDateTo(event.target.value)}
+              className="rounded-full border border-light-outline-variant bg-light-surface-container-low px-2.5 py-0.5 font-mono text-mono-sm text-light-on-surface"
+            />
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="font-label text-label-sm text-light-primary hover:underline"
+              >
+                Clear filters
+              </button>
             )}
-            <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#dc2626]" /> Critical ticket / high-severity hotspot
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#d97706]" /> High priority
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#2a4f85]" /> Other ticket
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#64748b]" /> Hotspot
+          </div>
+          <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+            {tickets.length} tickets · {hotspots.length} hotspots
+          </span>
+        </div>
+      </section>
+
+      {error && (
+        <Alert tone="error">
+          {error}{" "}
+          <button type="button" onClick={reload} className="font-semibold underline">
+            Try again
+          </button>
+        </Alert>
+      )}
+
+      {/* Responsive Split: Interactive Map Canvas + Hotspots & Legend Rail */}
+      <section className="grid grid-cols-1 items-start gap-gutter-md lg:grid-cols-12">
+        {/* Map Canvas (8 cols) */}
+        <div className="flex flex-col gap-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm lg:col-span-8">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-headline text-title-md text-light-on-surface">Ticket &amp; hotspot map</span>
+            <span className="font-mono text-mono-sm tabular-nums text-light-on-surface-variant">
+              {selectedTicket
+                ? `${selectedTicket.location.latitude.toFixed(5)}, ${selectedTicket.location.longitude.toFixed(5)} · ${selectedTicket.road_segment?.name ?? selectedTicket.ticket_number}`
+                : `${tickets.length} markers · ${roadSegments.length} segments`}
+            </span>
+          </div>
+
+          {loading && !data ? (
+            <div className="py-12">
+              <InlineLoader label="Loading map data…" />
+            </div>
+          ) : !data ? (
+            <EmptyState icon={<MapIcon className="h-5 w-5" />} title="Map data is not available" />
+          ) : (
+            <div className="relative overflow-hidden rounded-md border border-light-outline-variant bg-light-surface-container-low">
+              <AuthorityGisMap
+                data={mapData}
+                selectedHotspotId={selectedHotspotId}
+                selectedTicketId={selectedTicket?.id ?? null}
+                onSelectTicket={selectTicket}
+                onSelectHotspot={selectHotspot}
+                height="500px"
+              />
+
+              {selectedTicket && (
+                <div className="absolute bottom-3 left-3 right-3 z-[400] flex items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-lowest p-2.5 shadow-md sm:right-auto sm:w-80">
+                  <div className="flex min-w-0 flex-col">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-mono-sm text-light-primary">{selectedTicket.ticket_number}</span>
+                      <span className={`rounded-full px-1.5 py-0.5 font-label text-label-sm ${ticketPriorityPill(selectedTicket.priority).classes}`}>
+                        {ticketPriorityPill(selectedTicket.priority).label}
+                      </span>
+                    </div>
+                    <span className="truncate font-label text-label-sm text-light-on-surface-variant">
+                      {selectedTicket.road_segment?.name ?? selectedTicket.title}
+                      {selectedTicket.priority_score != null ? ` · Score ${selectedTicket.priority_score}` : ""}
+                    </span>
+                  </div>
+                  <Link
+                    to={`/authority/tickets/${selectedTicket.id}`}
+                    className="shrink-0 rounded-full bg-light-primary px-3 py-1 font-label text-label-sm text-light-on-primary transition-opacity hover:opacity-90"
+                  >
+                    Inspect
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Hotspots & Compact Map Key (4 cols) */}
+        <div className="flex flex-col gap-gutter-md lg:col-span-4">
+          {selectedTicket ? (
+            <div className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+              <div className="flex items-start justify-between gap-2 border-b border-light-outline-variant pb-2">
+                <div className="min-w-0">
+                  <h2 className="font-headline text-title-md text-light-on-surface">{selectedTicket.ticket_number}</h2>
+                  <p className="truncate font-label text-label-sm text-light-on-surface-variant">{selectedTicket.title}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTicket(null)}
+                  className="shrink-0 font-label text-label-sm text-light-primary hover:underline"
+                >
+                  Close
+                </button>
+              </div>
+              <dl className="divide-y divide-light-outline-variant/60 text-sm">
+                <div className="flex justify-between gap-2 py-1.5">
+                  <dt className="font-label text-label-sm text-light-on-surface-variant">Damage</dt>
+                  <dd className="font-label text-label-sm text-light-on-surface">{DAMAGE_TYPE_LABELS[selectedTicket.damage_type]}</dd>
+                </div>
+                <div className="flex justify-between gap-2 py-1.5">
+                  <dt className="font-label text-label-sm text-light-on-surface-variant">Status</dt>
+                  <dd className="font-label text-label-sm text-light-on-surface">{TICKET_STATUS_LABELS[selectedTicket.status]}</dd>
+                </div>
+                <div className="flex justify-between gap-2 py-1.5">
+                  <dt className="font-label text-label-sm text-light-on-surface-variant">Reports</dt>
+                  <dd className="font-mono text-mono-sm text-light-on-surface">
+                    {selectedTicket.unique_reporter_count} ({selectedTicket.report_count} total)
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2 py-1.5">
+                  <dt className="font-label text-label-sm text-light-on-surface-variant">Team</dt>
+                  <dd className="font-label text-label-sm text-light-on-surface">
+                    {selectedTicket.team?.name ?? selectedTicket.assignee?.full_name ?? "Unassigned"}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2 py-1.5">
+                  <dt className="font-label text-label-sm text-light-on-surface-variant">Created</dt>
+                  <dd className="font-mono text-mono-sm text-light-on-surface">{formatDateTime(selectedTicket.created_at)}</dd>
+                </div>
+              </dl>
+              <Link
+                to={`/authority/tickets/${selectedTicket.id}`}
+                className="inline-flex w-full items-center justify-center rounded-full bg-light-primary px-4 py-2 font-label text-label-sm text-light-on-primary transition-opacity hover:opacity-90"
+              >
+                Open ticket details →
+              </Link>
+            </div>
+          ) : selectedHotspot ? (
+            <div className="flex flex-col gap-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+              <div className="flex items-start justify-between gap-2 border-b border-light-outline-variant pb-2">
+                <div className="min-w-0">
+                  <h2 className="truncate font-headline text-title-md text-light-on-surface">{selectedHotspot.name}</h2>
+                  <p className="font-label text-label-sm text-light-on-surface-variant">
+                    {selectedHotspot.distinct_ticket_count ?? selectedHotspot.ticket_count} tickets · radius {selectedHotspot.radius_m ?? "—"} m
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedHotspotId(null)}
+                  className="shrink-0 font-label text-label-sm text-light-primary hover:underline"
+                >
+                  Close
+                </button>
+              </div>
+              {hotspotTickets.loading ? (
+                <InlineLoader label="Loading tickets…" />
+              ) : hotspotTickets.error ? (
+                <p className="font-body text-body-md text-light-error">{hotspotTickets.error}</p>
+              ) : (hotspotTickets.data ?? []).length === 0 ? (
+                <p className="py-2 font-body text-body-md text-light-on-surface-variant">No tickets found inside this hotspot.</p>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {(hotspotTickets.data ?? []).map((ticket) => (
+                    <Link
+                      key={ticket.id}
+                      to={`/authority/tickets/${ticket.id}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-2 hover:bg-light-surface-container"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono text-mono-sm text-light-primary">{ticket.ticket_number}</p>
+                        <p className="truncate font-label text-label-sm text-light-on-surface">{ticket.title}</p>
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 font-label text-label-sm ${ticketPriorityPill(ticket.priority).classes}`}>
+                        {ticket.priority.toUpperCase()}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-headline text-title-md text-light-on-surface">Active hotspots</h2>
+                <span className="rounded-full bg-light-error-container px-2 py-0.5 font-mono text-mono-sm text-light-on-error-container">
+                  {hotspots.length} zone{hotspots.length === 1 ? "" : "s"}
+                </span>
+              </div>
+
+              {hotspots.length === 0 ? (
+                <p className="py-4 text-center font-body text-body-md text-light-on-surface-variant">
+                  No hotspots match the current filters.
+                </p>
+              ) : (
+                hotspots.map((hotspot) => {
+                  const badge = hotspotBadge(hotspot);
+                  return (
+                    <button
+                      key={hotspot.id}
+                      type="button"
+                      onClick={() => selectHotspot(hotspot)}
+                      className="flex w-full items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-2.5 text-left transition-colors hover:bg-light-surface-container"
+                    >
+                      <div className="flex min-w-0 flex-col">
+                        <span className="truncate font-title text-label-lg text-light-on-surface">{hotspot.name}</span>
+                        <span className="font-label text-label-sm text-light-on-surface-variant">
+                          {hotspot.distinct_ticket_count ?? hotspot.ticket_count} tickets · {hotspot.unique_reporter_count ?? 0} reporters
+                          {hotspot.risk_score != null ? ` · Risk ${hotspot.risk_score}` : ""}
+                        </span>
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 font-label text-label-sm ${badge.classes}`}>
+                        {badge.label}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* Corridor Risk & Map Key */}
+          <div className="flex flex-col gap-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest p-3 shadow-sm">
+            <h2 className="font-headline text-title-md text-light-on-surface">Corridor risk &amp; key</h2>
+            <div className="flex items-center justify-between gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low px-2.5 py-2">
+              <span className="font-label text-label-sm text-light-on-surface-variant">Top risk corridor</span>
+              <span className="truncate font-title text-label-sm text-light-primary">
+                {topRoad ? `${topRoad.name} (${topRoad.count})` : "No road data"}
               </span>
             </div>
-          </CardBody>
-        </Card>
-
-        <Card>
-          <CardHeader
-            title="Hotspots"
-            description="Clusters are ranked by risk score with stable tie-breakers. Select a hotspot to see details."
-          />
-          <CardBody>
-            {hotspots.loading ? (
-              <InlineLoader />
-            ) : !hotspots.data || items.length === 0 ? (
-              <EmptyState
-                icon={<MapPinIcon className="h-5 w-5" />}
-                title="No hotspots yet"
-                description="Hotspots group repeated damage in a small area. Use Run detection to refresh clusters."
-              />
-            ) : (
-              <>
-                <ul className="divide-y divide-slate-100">
-                  {items.map((hotspot) => {
-                    const isSelected = selected?.id === hotspot.id;
-                    return (
-                      <li key={hotspot.id} className="py-3 first:pt-0 last:pb-0">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedId(hotspot.id)}
-                          className={`w-full text-left ${isSelected ? "" : "opacity-90 hover:opacity-100"}`}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-slate-900">{hotspot.name}</p>
-                              <p className="mt-0.5 text-xs text-slate-500">
-                                {hotspot.unique_reporter_count ?? 0} reporters ·{" "}
-                                {hotspot.distinct_ticket_count ?? hotspot.ticket_count} tickets ·{" "}
-                                {hotspot.critical_ticket_count ?? 0} critical
-                                {hotspot.risk_score != null ? ` · risk ${hotspot.risk_score}` : ""}
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap justify-end gap-1">
-                              {hotspot.severity === "high" && <Badge tone="danger">High</Badge>}
-                              <Badge tone={hotspotTone[hotspot.status]}>{hotspot.status}</Badge>
-                            </div>
-                          </div>
-                        </button>
-                        {isSelected && <HotspotDetails hotspot={hotspot} />}
-                      </li>
-                    );
-                  })}
-                </ul>
-                <p className="mt-3 text-[11px] text-slate-500">
-                  Showing {items.length} hotspot{items.length === 1 ? "" : "s"}. Details show counts, priority, boundary and
-                  detection settings saved for each zone.
-                </p>
-              </>
-            )}
-          </CardBody>
-        </Card>
-      </div>
+            <ul className="flex flex-col gap-1.5 pt-1">
+              <li className="flex items-center gap-2">
+                <span className="h-3 w-3 shrink-0 rounded-full bg-light-error" />
+                <span className="font-label text-label-sm text-light-on-surface-variant">P1 Critical ticket (&lt;4h SLA)</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="h-3 w-3 shrink-0 rounded-full bg-warning" />
+                <span className="font-label text-label-sm text-light-on-surface-variant">P2 High priority ticket</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="h-3 w-3 shrink-0 rounded-full bg-light-primary" />
+                <span className="font-label text-label-sm text-light-on-surface-variant">P3 Medium priority / cluster</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="h-3 w-3 shrink-0 rounded-full bg-success" />
+                <span className="font-label text-label-sm text-light-on-surface-variant">Resolved / closed repair</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
