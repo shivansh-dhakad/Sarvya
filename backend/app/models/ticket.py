@@ -98,6 +98,28 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
 
     def to_summary(self) -> dict:
         active = self.active_assignment()
+        start = self.first_reported_at or self.created_at
+        end = self.resolved_at or utcnow()
+        pending_hours = None
+        if start is not None:
+            try:
+                if start.tzinfo is None:
+                    start = start.replace(tzinfo=end.tzinfo)
+                pending_hours = round(max(0.0, (end - start).total_seconds() / 3600.0), 2)
+            except TypeError:
+                pending_hours = None
+        active_statuses = {TicketStatus.OPEN, TicketStatus.TRIAGED, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS}
+        is_active = self.status in active_statuses
+        now = utcnow()
+        overdue = False
+        if is_active:
+            if self.sla_due_at is not None:
+                due = self.sla_due_at
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=now.tzinfo)
+                overdue = due < now
+            elif pending_hours is not None:
+                overdue = pending_hours > 7 * 24
         return {
             "id": str(self.id),
             "ticket_number": self.ticket_number,
@@ -105,6 +127,7 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "status": self.status.value if self.status else None,
             "priority": self.priority.value if self.priority else None,
             "priority_score": float(self.priority_score) if self.priority_score is not None else None,
+            "severity_score": float(self.severity_score) if self.severity_score is not None else None,
             "verified_severity": self.verified_severity.value if self.verified_severity else None,
             "damage_type": self.damage_type.value if self.damage_type else None,
             "jurisdiction_id": uuid_str(self.jurisdiction_id),
@@ -121,6 +144,11 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "created_at": iso(self.created_at),
             "updated_at": iso(self.updated_at),
             "assignee": active.assignee.to_summary() if active and active.assignee else None,
+            "team": active.team.to_summary() if active and active.team else None,
+            "expected_completion_at": iso(active.expected_completion_at) if active else None,
+            "pending_duration_hours": pending_hours,
+            "pending_duration_days": round(pending_hours / 24.0, 2) if pending_hours is not None else None,
+            "is_overdue": overdue,
         }
 
     def active_assignment(self) -> "TicketAssignment | None":
@@ -146,6 +174,13 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
                         "damage_type": link.report.damage_type.value if link.report.damage_type else None,
                         "severity_claim": link.report.severity_claim.value if link.report.severity_claim else None,
                         "description": link.report.description,
+                        "address_text": link.report.address_text,
+                        "gps_accuracy_m": link.report.gps_accuracy_m,
+                        "captured_at": iso(link.report.captured_at),
+                        "location_source": link.report.location_source,
+                        "location_verified": bool(link.report.location_verified),
+                        "processing_status": link.report.processing_status.value if link.report.processing_status else None,
+                        "requires_manual_review": bool(link.report.requires_manual_review),
                         "location": link.report.location.to_dict() if hasattr(link.report.location, "to_dict") else None,
                         "submitted_at": iso(link.report.submitted_at),
                         "reporter": link.report.reporter.to_summary() if link.report.reporter else None,
@@ -216,6 +251,11 @@ class TicketAssignment(UUIDMixin, TimestampMixin, db.Model):
         enum_column(AssignmentStatus), nullable=False, default=AssignmentStatus.ASSIGNED, server_default="assigned"
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    team_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("repair_teams.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    expected_completion_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
     assigned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -223,6 +263,7 @@ class TicketAssignment(UUIDMixin, TimestampMixin, db.Model):
     ticket = relationship("DamageTicket", back_populates="assignments")
     assignee = relationship("User", foreign_keys=[assignee_id])
     assigner = relationship("User", foreign_keys=[assigned_by])
+    team = relationship("RepairTeam")
 
     __table_args__ = (
         # Only one active (assigned/accepted) assignment per ticket.
@@ -252,6 +293,10 @@ class TicketAssignment(UUIDMixin, TimestampMixin, db.Model):
             "assignee": self.assignee.to_summary() if self.assignee else None,
             "assigned_by": uuid_str(self.assigned_by),
             "assigner": self.assigner.to_summary() if self.assigner else None,
+            "team_id": uuid_str(self.team_id),
+            "team": self.team.to_dict(respect_visibility=False) if self.team else None,
+            "expected_completion_at": iso(self.expected_completion_at),
+            "reason": self.reason,
             "status": self.status.value if self.status else None,
             "notes": self.notes,
             "assigned_at": iso(self.assigned_at),
@@ -384,5 +429,94 @@ class CitizenTicketFeedback(UUIDMixin, TimestampMixin, db.Model):
             "user_name": self.user.full_name if self.user else None,
             "feedback_type": self.feedback_type,
             "comment": self.comment,
+            "created_at": iso(self.created_at),
+        }
+
+
+class RepairTeam(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
+    """A repair crew that can be assigned to tickets in one jurisdiction."""
+
+    __tablename__ = "repair_teams"
+
+    jurisdiction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("jurisdictions.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    contact_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    specializations: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    lead_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=sa.true())
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    jurisdiction = relationship("Jurisdiction")
+    lead_user = relationship("User", foreign_keys=[lead_user_id])
+
+    __table_args__ = (Index("ix_repair_teams_jurisdiction_active", "jurisdiction_id", "is_active"),)
+
+    def to_summary(self) -> dict:
+        return {
+            "id": str(self.id),
+            "name": self.name,
+            "jurisdiction_id": uuid_str(self.jurisdiction_id),
+            "lead_user_id": uuid_str(self.lead_user_id),
+        }
+
+    def to_dict(self, *, respect_visibility: bool = False) -> dict:
+        data = self.to_summary()
+        data.update(
+            {
+                "jurisdiction": self.jurisdiction.to_summary() if self.jurisdiction else None,
+                "contact_name": self.contact_name,
+                "contact_phone": self.contact_phone,
+                "contact_email": self.contact_email,
+                "specializations": self.specializations or [],
+                "lead_user": self.lead_user.to_summary() if self.lead_user else None,
+                "is_active": bool(self.is_active),
+                "created_at": iso(self.created_at),
+                "updated_at": iso(self.updated_at),
+            }
+        )
+        return data
+
+
+class TicketInvestigationNote(UUIDMixin, db.Model):
+    """Authority investigation finding, note or further-inspection request on a ticket."""
+
+    __tablename__ = "ticket_investigation_notes"
+
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("damage_tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    report_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("reports.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    author_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    note_type: Mapped[str] = mapped_column(String(24), nullable=False, default="finding", server_default="finding")
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    ticket = relationship("DamageTicket")
+    report = relationship("Report")
+    author = relationship("User")
+
+    __table_args__ = (Index("ix_ticket_investigation_ticket_created", "ticket_id", "created_at"),)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id),
+            "ticket_id": uuid_str(self.ticket_id),
+            "report_id": uuid_str(self.report_id),
+            "author_id": uuid_str(self.author_id),
+            "author": self.author.to_summary() if self.author else None,
+            "note_type": self.note_type,
+            "body": self.body,
             "created_at": iso(self.created_at),
         }

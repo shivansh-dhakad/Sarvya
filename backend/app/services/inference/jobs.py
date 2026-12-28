@@ -613,6 +613,30 @@ def _apply_success_side_effects(job_id, report_id, decision: dict) -> None:
             entity_type="report",
             entity_id=str(report.id),
         )
+        # Hand the analysed report to the authorities of its jurisdiction.
+        if decision["decision"] == PredictionDecision.DAMAGE_DETECTED:
+            authority_title = f"Analysed report {report.reference_code}: damage detected"
+            authority_body = "AI analysis found road damage. Review the report and its ticket."
+        elif decision["decision"] == PredictionDecision.NO_DAMAGE_DETECTED:
+            authority_title = f"Analysed report {report.reference_code}: no damage detected"
+            authority_body = "AI analysis found no supported damage. A manual review is still possible."
+        else:
+            authority_title = f"Analysed report {report.reference_code}: manual review needed"
+            authority_body = decision["decision_message"] or "AI analysis could not confirm damage. Manual review is needed."
+        notification_service.notify_authorities(
+            report.jurisdiction_id,
+            title=authority_title,
+            body=authority_body,
+            event_type="report_analyzed",
+            entity_type="report",
+            entity_id=str(report.id),
+            metadata={
+                "reference_code": report.reference_code,
+                "report_id": str(report.id),
+                "decision": decision["decision"].value,
+                "requires_manual_review": bool(decision["requires_manual_review"]),
+            },
+        )
     audit_service.log(
         "inference.completed",
         entity_type="report",
@@ -712,6 +736,21 @@ def _write_failed_state(
             metadata={"reference_code": report.reference_code, "decision": "failed", "requires_manual_review": True},
             entity_type="report",
             entity_id=str(report.id),
+        )
+        # Analysis failed, so route the report to the authorities for manual review.
+        notification_service.notify_authorities(
+            report.jurisdiction_id,
+            title=f"Manual review needed for report {report.reference_code}",
+            body="Automatic image analysis failed. Review this report manually.",
+            event_type="report_analyzed",
+            entity_type="report",
+            entity_id=str(report.id),
+            metadata={
+                "reference_code": report.reference_code,
+                "report_id": str(report.id),
+                "decision": "failed",
+                "requires_manual_review": True,
+            },
         )
     audit_service.log(
         "inference.failed",

@@ -33,7 +33,16 @@ from app.models.scoring import (
     TicketScoreSnapshot,
     factor_sort_key,
 )
-from app.models.ticket import CitizenTicketFeedback, DamageTicket, RepairEvidence, TicketAssignment, TicketReport, TicketStatusHistory
+from app.models.ticket import (
+    CitizenTicketFeedback,
+    DamageTicket,
+    RepairEvidence,
+    RepairTeam,
+    TicketAssignment,
+    TicketInvestigationNote,
+    TicketReport,
+    TicketStatusHistory,
+)
 from app.models.user import User, UserProfile
 
 __all__ = [
@@ -57,6 +66,7 @@ __all__ = [
     "ReportProcessingStatus",
     "NotificationType",
     "RepairEvidence",
+    "RepairTeam",
     "Report",
     "ReportImage",
     "ReportStatus",
@@ -66,6 +76,7 @@ __all__ = [
     "SeverityLevel",
     "SoftDeleteMixin",
     "TicketAssignment",
+    "TicketInvestigationNote",
     "TicketPriority",
     "TicketReport",
     "TicketScoreSnapshot",

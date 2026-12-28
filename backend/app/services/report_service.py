@@ -302,6 +302,17 @@ def create_report(user, payload: dict, *, image_files: list | None = None) -> Re
             entity_type="report",
             entity_id=str(report.id),
         )
+        if not stored_metadata:
+            # No photo means no model analysis, so send the report to the authorities at once.
+            notification_service.notify_authorities(
+                jurisdiction.id,
+                title=f"New report {report.reference_code} awaiting review",
+                body="A citizen submitted a road damage report without photos. Review it manually.",
+                event_type="report_review",
+                entity_type="report",
+                entity_id=str(report.id),
+                metadata={"reference_code": report.reference_code, "report_id": str(report.id)},
+            )
         audit_service.log(
             "report.create", entity_type="report", entity_id=str(report.id), actor_id=user.id,
             details={

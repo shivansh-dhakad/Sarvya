@@ -38,6 +38,14 @@ def get_hotspot(hotspot_id):
     return success_response(hotspot.to_dict())
 
 
+@bp.get("/<uuid:hotspot_id>/tickets")
+@authenticate
+@require_roles_or_permission("hotspots.manage", "authority")
+def list_hotspot_tickets(hotspot_id):
+    items = hotspot_service.list_hotspot_tickets(g.current_user, hotspot_id)
+    return success_response([item.to_summary() for item in items])
+
+
 @bp.post("")
 @authenticate
 @require_roles_or_permission("hotspots.manage", "authority")

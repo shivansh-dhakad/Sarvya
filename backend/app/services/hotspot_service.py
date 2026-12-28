@@ -27,17 +27,19 @@ from sqlalchemy.orm import selectinload
 
 from app.extensions import db
 from app.models import (
+    DamageTicket,
     Hotspot,
     HotspotStatus,
     Jurisdiction,
     Report,
     ReportStatus,
     RoadSegment,
+    TicketAssignment,
     TicketPriority,
     TicketReport,
     utcnow,
 )
-from app.services import audit_service, scoring_service
+from app.services import audit_service, notification_service, scoring_service
 from app.utils.errors import AuthorizationError, NotFoundError, ValidationError
 from app.utils.geo import GeoPoint, convex_hull_wkt, haversine_m, make_point
 from app.utils.security import role_value
@@ -333,6 +335,7 @@ def _detect_for_jurisdiction(jurisdiction: Jurisdiction, config, *, now=None) ->
                 break
 
         address = next((report.address_text for report in cluster_reports if report.address_text), None)
+        was_high = bool(existing is not None and existing.severity == "high")
         if existing is None:
             name = f"Hotspot near {address}" if address else f"Hotspot near {center.lat:.4f}, {center.lng:.4f}"
             hotspot = Hotspot(
@@ -367,6 +370,7 @@ def _detect_for_jurisdiction(jurisdiction: Jurisdiction, config, *, now=None) ->
             Decimal(str(stats["max_priority"])) if stats["max_priority"] is not None else None
         )
         hotspot.severity = severity
+        hotspot._escalated_now = bool(severity == "high" and not was_high)
         hotspot.window_days = window_days
         hotspot.config_version = config.version
         hotspot.status = HotspotStatus.ACTIVE
@@ -421,6 +425,23 @@ def detect_hotspots(jurisdiction_id=None, *, commit: bool = True, now=None) -> d
     if commit:
         db.session.commit()
         for hotspot in hotspots:
+            if getattr(hotspot, "_escalated_now", False):
+                notification_service.notify_authorities(
+                    hotspot.jurisdiction_id,
+                    title=f"Hotspot escalated: {hotspot.name}",
+                    body=(
+                        f"{hotspot.unique_reporter_count} unique reporters within {hotspot.radius_m} m "
+                        f"in the last {hotspot.window_days} days."
+                    ),
+                    event_type="hotspot_escalation",
+                    entity_type="hotspot",
+                    entity_id=str(hotspot.id),
+                    metadata={
+                        "hotspot_id": str(hotspot.id),
+                        "unique_reporter_count": hotspot.unique_reporter_count,
+                        "severity": hotspot.severity,
+                    },
+                )
             audit_service.log(
                 "hotspot.detected",
                 entity_type="hotspot",
@@ -442,3 +463,31 @@ def detect_hotspots(jurisdiction_id=None, *, commit: bool = True, now=None) -> d
         "configuration_version": config.version,
         "hotspots": [hotspot.to_dict() for hotspot in hotspots],
     }
+
+
+def list_hotspot_tickets(actor, hotspot_id):
+    """Tickets located inside a hotspot zone."""
+    hotspot = get_hotspot(actor, hotspot_id)
+    if not hasattr(hotspot.center, "lat"):
+        return []
+    conditions = [
+        DamageTicket.jurisdiction_id == hotspot.jurisdiction_id,
+        DamageTicket.deleted_at.is_(None),
+        DamageTicket.location.is_not(None),
+    ]
+    radius = float(hotspot.radius_m or 0) or 100.0
+    tickets = db.session.scalars(
+        select(DamageTicket)
+        .options(
+            selectinload(DamageTicket.jurisdiction),
+            selectinload(DamageTicket.road_segment),
+            selectinload(DamageTicket.assignments).selectinload(TicketAssignment.assignee),
+        )
+        .where(*conditions)
+        .order_by(DamageTicket.priority_score.desc().nullslast(), DamageTicket.created_at.desc(), DamageTicket.id.asc())
+    ).all()
+    result = []
+    for ticket in tickets:
+        if hasattr(ticket.location, "lat") and haversine_m(hotspot.center, ticket.location) <= radius:
+            result.append(ticket)
+    return result

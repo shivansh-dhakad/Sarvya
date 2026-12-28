@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select, update
 
 from app.extensions import db
-from app.models import Notification, NotificationType
+from app.models import Notification, NotificationType, TicketStatus, User, UserRole, utcnow
+from app.services import realtime_service
+from app.services.ticket_rules import ACTIVE_TICKET_STATUSES, as_utc, is_overdue_ticket
 from app.utils.errors import NotFoundError
 from app.utils.validators import coerce_uuid
 
@@ -33,6 +35,13 @@ NOTIFICATION_EVENTS = (
     "ticket_reopened",
     "manual_review_requested",
     "citizen_feedback",
+    "critical_ticket",
+    "hotspot_escalation",
+    "overdue_repair",
+    "ticket_reopened",
+    "repair_verification_failed",
+    "ticket_escalated",
+    "inspection_requested",
 )
 
 ChannelHandler = Callable[[Notification], None]
@@ -92,6 +101,106 @@ def notify(
     db.session.add(notification)
     _dispatch_external_channels(notification)
     return notification
+
+
+def notify_authorities(
+    jurisdiction_id,
+    *,
+    title: str,
+    body: str | None = None,
+    event_type: str,
+    entity_type: str | None = "ticket",
+    entity_id: str | None = None,
+    metadata: dict | None = None,
+    exclude_user_id=None,
+) -> list[Notification]:
+    """Persist in-app notifications for active authorities and publish a live event."""
+    if jurisdiction_id is None:
+        return []
+    officers = db.session.scalars(
+        select(User).where(
+            User.jurisdiction_id == jurisdiction_id,
+            User.role == UserRole.AUTHORITY,
+            User.is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+    ).all()
+    created: list[Notification] = []
+    for officer in officers:
+        if exclude_user_id is not None and officer.id == exclude_user_id:
+            continue
+        created.append(
+            notify(
+                officer.id,
+                title=title,
+                body=body,
+                type=NotificationType.TICKET_UPDATE,
+                event_type=event_type,
+                metadata=metadata,
+                entity_type=entity_type,
+                entity_id=entity_id,
+            )
+        )
+    metadata = metadata or {}
+    realtime_service.broker.publish(
+        jurisdiction_id,
+        event_type,
+        {
+            "title": title,
+            "body": body,
+            "entity_type": entity_type,
+            "entity_id": str(entity_id) if entity_id is not None else None,
+            "ticket_id": metadata.get("ticket_id") or (str(entity_id) if entity_type == "ticket" and entity_id else None),
+            "ticket_number": metadata.get("ticket_number"),
+            "metadata": metadata,
+        },
+    )
+    return created
+
+
+def notify_overdue_tickets(jurisdiction_id) -> int:
+    """Create overdue notifications (one per ticket per day) and publish live events."""
+    if jurisdiction_id is None:
+        return 0
+    from app.models import DamageTicket
+
+    now = utcnow()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tickets = db.session.scalars(
+        select(DamageTicket).where(
+            DamageTicket.jurisdiction_id == jurisdiction_id,
+            DamageTicket.deleted_at.is_(None),
+            DamageTicket.status.in_(ACTIVE_TICKET_STATUSES),
+        )
+    ).all()
+    created = 0
+    for ticket in tickets:
+        if not is_overdue_ticket(ticket, now=now):
+            continue
+        already = db.session.scalar(
+            select(Notification.id).where(
+                Notification.event_type == "overdue_repair",
+                Notification.entity_id == str(ticket.id),
+                Notification.created_at >= day_start,
+            ).limit(1)
+        )
+        if already is not None:
+            continue
+        title = f"Repair overdue for ticket {ticket.ticket_number}"
+        body = f"{ticket.title} has been pending beyond the repair target."
+        notify_authorities(
+            jurisdiction_id,
+            title=title,
+            body=body,
+            event_type="overdue_repair",
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+            metadata={"ticket_number": ticket.ticket_number, "ticket_id": str(ticket.id)},
+        )
+        created += 1
+    if created:
+        db.session.commit()
+    return created
 
 
 def list_for_user(user_id: uuid.UUID, *, page: int, per_page: int, unread_only: bool = False) -> tuple[list, int]:

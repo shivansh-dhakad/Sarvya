@@ -9,6 +9,7 @@ def register_blueprints(app) -> None:
         audit_logs,
         auth,
         dashboard,
+        events,
         files,
         health,
         hotspots,
@@ -17,6 +18,7 @@ def register_blueprints(app) -> None:
         reports,
         road_segments,
         scoring,
+        teams,
         tickets,
         users,
     )
@@ -34,3 +36,5 @@ def register_blueprints(app) -> None:
     app.register_blueprint(notifications.bp, url_prefix=f"{api}/notifications")
     app.register_blueprint(audit_logs.bp, url_prefix=f"{api}/audit-logs")
     app.register_blueprint(dashboard.bp, url_prefix=f"{api}/dashboard")
+    app.register_blueprint(teams.bp, url_prefix=f"{api}/teams")
+    app.register_blueprint(events.bp, url_prefix=f"{api}/events")

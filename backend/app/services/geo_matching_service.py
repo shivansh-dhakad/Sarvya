@@ -548,6 +548,16 @@ def _create_ticket_for_report(report: Report, *, config, trigger: str) -> dict:
             "escalated": score["escalated"],
         },
     )
+    if score["priority"] == TicketPriority.CRITICAL:
+        notification_service.notify_authorities(
+            report.jurisdiction_id,
+            title=f"New critical ticket {ticket.ticket_number}",
+            body=f"{ticket.title} ({score['score']}/100)",
+            event_type="critical_ticket",
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+            metadata={"ticket_number": ticket.ticket_number, "ticket_id": str(ticket.id), "priority_score": score["score"]},
+        )
     db.session.commit()
     _run_hotspot_detection(report.jurisdiction_id)
     return {

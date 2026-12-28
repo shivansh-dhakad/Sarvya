@@ -5,6 +5,7 @@ from flask import Blueprint, current_app, g, request
 
 from app.middleware.auth import authenticate
 from app.services import notification_service
+from app.utils.security import role_value
 from app.utils.responses import paginated_response, success_response
 from app.utils.validators import parse_pagination
 
@@ -18,6 +19,8 @@ def list_notifications():
         request.args, current_app.config["DEFAULT_PAGE_SIZE"], current_app.config["MAX_PAGE_SIZE"]
     )
     unread_only = request.args.get("unread_only", "").lower() == "true"
+    if role_value(g.current_user.role) == "authority":
+        notification_service.notify_overdue_tickets(g.current_user.jurisdiction_id)
     items, total = notification_service.list_for_user(
         g.current_user.id, page=page, per_page=per_page, unread_only=unread_only
     )

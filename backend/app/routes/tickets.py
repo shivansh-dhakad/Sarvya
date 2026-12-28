@@ -24,7 +24,12 @@ def list_tickets():
         g.current_user,
         status=request.args.get("status") or None,
         priority=request.args.get("priority") or None,
-        jurisdiction_id=request.args.get("jurisdiction_id") or None,
+        damage_type=request.args.get("damage_type") or None,
+        jurisdiction_id=request.args.get("jurisdiction_id") or request.args.get("ward") or None,
+        date_from=request.args.get("date_from") or None,
+        date_to=request.args.get("date_to") or None,
+        sort=request.args.get("sort") or None,
+        order=request.args.get("order") or None,
         search=request.args.get("search") or None,
         page=page,
         per_page=per_page,
@@ -64,6 +69,37 @@ def update_ticket(ticket_id):
 def get_ticket_explanation(ticket_id):
     ticket = ticket_service.get_ticket(g.current_user, ticket_id)
     return success_response(scoring_service.ticket_explanation(ticket))
+
+
+@bp.get("/<uuid:ticket_id>/investigation")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def get_investigation(ticket_id):
+    return success_response(ticket_service.get_investigation(g.current_user, ticket_id))
+
+
+@bp.post("/<uuid:ticket_id>/investigation/notes")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def add_investigation_note(ticket_id):
+    note = ticket_service.add_investigation_note(g.current_user, ticket_id, json_body())
+    return created_response(note, message="Investigation note recorded.")
+
+
+@bp.post("/<uuid:ticket_id>/reports/<uuid:report_id>/review")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def review_ticket_report(ticket_id, report_id):
+    data = ticket_service.review_ticket_report(g.current_user, ticket_id, report_id, json_body())
+    return success_response(data, message="Report review recorded.")
+
+
+@bp.post("/<uuid:ticket_id>/escalate")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def escalate_ticket(ticket_id):
+    ticket = ticket_service.escalate_ticket(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Ticket escalated.")
 
 
 @bp.post("/<uuid:ticket_id>/status")
