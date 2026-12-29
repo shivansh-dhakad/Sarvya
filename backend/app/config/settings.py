@@ -230,7 +230,12 @@ class ProductionConfig(BaseConfig):
     DEBUG = False
     AUTH_PROVIDER = os.getenv("AUTH_PROVIDER", "supabase").strip().lower()
     # Production requires a real Redis server and the dedicated RQ worker.
-    QUEUE_BACKEND = os.getenv("QUEUE_BACKEND", "rq").strip().lower()
+    # `backend/.env` is also loaded for local tooling and may contain the
+    # development-friendly value `auto`. Normalize that value here so a
+    # production Render process cannot fail before binding its HTTP port merely
+    # because the deployment environment omitted QUEUE_BACKEND.
+    _configured_queue_backend = os.getenv("QUEUE_BACKEND", "rq").strip().lower()
+    QUEUE_BACKEND = "rq" if _configured_queue_backend == "auto" else _configured_queue_backend
     OUTBOX_RELAY_ENABLED = _env_bool("OUTBOX_RELAY_ENABLED", True)
 
 
