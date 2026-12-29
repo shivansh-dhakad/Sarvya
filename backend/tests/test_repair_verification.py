@@ -40,8 +40,8 @@ def _image_bytes(seed: int = 1, size=(420, 340)) -> bytes:
 
 class StubEngine:
     loaded = True
-    model_versions = {"main": "stub-main@1088+tta", "secondary": "stub-secondary@640"}
-    ensemble_metadata = {"preset": "final", "strategy": "stub ensemble"}
+    model_versions = {"main": "stub-main@1088+tta"}
+    ensemble_metadata = {"preset": "final", "strategy": "single YOLO26s 1024 model"}
 
     def __init__(self, detections=None):
         self.detections = list(detections or [])

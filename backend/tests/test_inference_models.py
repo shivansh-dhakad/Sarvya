@@ -1,9 +1,4 @@
-"""Model and algorithm tests for the Phase 2 inference service.
-
-The real-model tests load both YOLO26s models once per module (CPU inference takes a few
-seconds). Algorithm tests (WBF, preprocessing, quality, decision logic, RQ queue contract)
-use small synthetic inputs.
-"""
+"""Model and algorithm tests for the single-model inference service."""
 from __future__ import annotations
 
 import io
@@ -24,22 +19,18 @@ from app.services.inference.predictions import (
 )
 from app.services.inference.preprocess import decode_rgb, prepare_working_copy
 from app.services.inference.quality import assess_image_quality
-from app.services.inference.wbf import wbf_image
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MAIN_WEIGHTS = BASE_DIR / "models" / "yolo26s(1024).pt"
-SECOND_WEIGHTS = BASE_DIR / "models" / "yolo26s(640).pt"
 
 # Hashes recorded from the delivered weights; the tests prove the weights were not modified.
 MAIN_SHA256 = "70f3f8e9684ca0f9d1142d5d73856c3e4e4b651f8877c8e8e90937992d074c9f"
-SECOND_SHA256 = "fca632480f4c3dace6a4f9a3f5932c4ed356a18138cd5a6f096e5073b05da39b"
 
 
 def _settings(**overrides) -> InferenceSettings:
     base = dict(
         device="cpu",
         main_weights=str(MAIN_WEIGHTS),
-        secondary_weights=str(SECOND_WEIGHTS),
         warmup_enabled=False,
         preview_enabled=False,
     )
@@ -65,14 +56,13 @@ def sample_rgb():
 
 
 def test_model_weights_are_present_and_unchanged():
-    assert MAIN_WEIGHTS.is_file() and SECOND_WEIGHTS.is_file()
+    assert MAIN_WEIGHTS.is_file()
     assert sha256_file(MAIN_WEIGHTS) == MAIN_SHA256
-    assert sha256_file(SECOND_WEIGHTS) == SECOND_SHA256
 
 
-def test_both_models_load_with_reference_configuration(detector):
+def test_single_model_loads_with_reference_configuration(detector):
     assert detector.loaded is True
-    assert detector.main is not None and detector.second is not None
+    assert detector.main is not None
     assert detector.device == "cpu"  # no GPU assumed
     # Classes come from the model's own class mapping, in model order.
     assert detector.class_codes == ("D00", "D10", "D20", "D40")
@@ -81,19 +71,14 @@ def test_both_models_load_with_reference_configuration(detector):
 
     meta = detector.ensemble_metadata
     assert meta["main"]["imgsz"] == 1088 and meta["main"]["tta"] is True
-    assert meta["secondary"]["imgsz"] == 640 and meta["secondary"]["tta"] is False
-    assert meta["main"]["nms_iou"] == 0.45 and meta["secondary"]["nms_iou"] == 0.45
+    assert meta["main"]["nms_iou"] == 0.45
     assert meta["main"]["raw_conf"] == 0.001
-    assert meta["fusion"]["method"] == "weighted_box_fusion"
-    assert meta["fusion"]["iou_threshold"] == 0.55
-    assert meta["fusion"]["model_weights"] == [1.0, 1.0]
-    assert meta["fusion"]["max_detections"] == 100
+    assert meta["strategy"] == "single YOLO26s 1024 model"
     assert meta["class_mapping"] == {"0": "D00", "1": "D10", "2": "D20", "3": "D40"}
 
     versions = detector.model_versions
     assert versions["main"].startswith("yolo26s(1024).pt@imgsz1088+tta")
-    assert versions["secondary"].startswith("yolo26s(640).pt@imgsz640")
-    assert versions["weights_sha256"] == {"main": MAIN_SHA256, "secondary": SECOND_SHA256}
+    assert versions["weights_sha256"] == {"main": MAIN_SHA256}
 
 
 def test_warmup_ran(detector):
@@ -109,7 +94,7 @@ def test_engine_loads_models_once_per_process():
         second = engine_module.get_engine(_settings())
         assert first is second
         assert engine_module.engine_loaded() is True
-        assert first.main is first.main and first.second is first.second
+        assert first.main is not None
     finally:
         engine_module.reset_engine()
     assert engine_module.engine_loaded() is False
@@ -127,10 +112,9 @@ def test_ensemble_output_is_valid_on_sample_image(detector, sample_rgb):
     assert len(detections) > 0, "the delivered road-damage sample should produce detections"
     assert len(detections) <= 100
     assert output["raw_counts"]["main"] > 0
-    assert output["raw_counts"]["secondary"] > 0
     assert output["raw_counts"]["fused"] == len(detections)
     assert output["timings"]["total_ms"] > 0
-    assert output["timings"]["main_ms"] > 0 and output["timings"]["secondary_ms"] > 0
+    assert output["timings"]["main_ms"] > 0
 
     previous_score = None
     for row in detections:
@@ -169,62 +153,6 @@ def test_normalized_boxes_and_decision_use_model_classes(detector, sample_rgb):
     assert decision["class_labels"] and decision["confidence_scores"]
     # Model confidence is not a physical severity: no severity field is produced.
     assert "severity" not in decision and "severity_score" not in decision
-
-
-# --------------------------------------------------------------------------- WBF structure
-
-
-def test_wbf_fuses_matching_boxes_from_both_models():
-    box = (3, 0.8, 10.0, 20.0, 110.0, 120.0)
-    other = (3, 0.6, 10.0, 20.0, 110.0, 120.0)
-    fused = wbf_image([[box], [other]], [1.0, 1.0], 0.55, 100, n_classes=4)
-    assert len(fused) == 1
-    cls_id, score, x1, y1, x2, y2 = fused[0]
-    assert cls_id == 3
-    assert score == pytest.approx(0.7, abs=1e-6)  # mean(0.8, 0.6) * 2/2
-    assert (x1, y1, x2, y2) == pytest.approx((10.0, 20.0, 110.0, 120.0))
-
-
-def test_wbf_halves_score_of_single_model_box():
-    fused = wbf_image([[(0, 0.9, 0.0, 0.0, 50.0, 50.0)], []], [1.0, 1.0], 0.55, 100, n_classes=4)
-    assert len(fused) == 1
-    assert fused[0][0] == 0
-    assert fused[0][1] == pytest.approx(0.45, abs=1e-6)  # mean(0.9) * 1/2
-
-
-def test_wbf_keeps_classes_separate_and_respects_iou_threshold():
-    rows_a = [
-        (0, 0.9, 0.0, 0.0, 100.0, 100.0),    # D00
-        (1, 0.8, 0.0, 0.0, 100.0, 100.0),    # D10 at the same place: different class
-        (2, 0.7, 0.0, 0.0, 40.0, 100.0),     # D20 overlaps the first by IoU 0.4 (< 0.55)
-    ]
-    fused = wbf_image([rows_a, []], [1.0, 1.0], 0.55, 100, n_classes=4)
-    assert len(fused) == 3
-    assert {row[0] for row in fused} == {0, 1, 2}
-    scores = sorted(row[1] for row in fused)
-    assert scores == pytest.approx([0.35, 0.4, 0.45], abs=1e-6)
-
-
-def test_wbf_merges_boxes_above_iou_threshold():
-    # IoU([0,0,100,100], [0,0,100,80]) = 0.8 > 0.55 -> one fused box.
-    fused = wbf_image(
-        [[(3, 0.8, 0.0, 0.0, 100.0, 100.0)], [(3, 0.8, 0.0, 0.0, 100.0, 80.0)]],
-        [1.0, 1.0], 0.55, 100, n_classes=4,
-    )
-    assert len(fused) == 1
-    # tuple = (class, score, x1, y1, x2, y2): x2 stays 100, y2 is the weighted mean of 100 and 80.
-    assert fused[0][4] == pytest.approx(100.0)
-    assert fused[0][5] == pytest.approx(90.0)
-    assert fused[0][1] == pytest.approx(0.8)
-
-
-def test_wbf_truncates_to_max_det_and_sorts_by_score():
-    rows = [(3, 0.01 + index * 0.001, float(index * 200), 0.0, float(index * 200 + 60), 60.0) for index in range(20)]
-    fused = wbf_image([rows, rows], [1.0, 1.0], 0.55, 10, n_classes=4)
-    assert len(fused) == 10
-    scores = [row[1] for row in fused]
-    assert scores == sorted(scores, reverse=True)
-    assert scores[0] == pytest.approx(0.01 + 19 * 0.001, abs=1e-6)
 
 
 # --------------------------------------------------------------------------- preprocessing, quality

@@ -54,6 +54,19 @@ def test_health_endpoint(client):
     assert response.headers.get("X-Request-ID")
 
 
+def test_wakeup_endpoint_is_lightweight_and_supports_shared_token(client, app):
+    response = client.get("/api/v1/wakeup")
+    assert response.status_code == 200
+    assert response.get_json()["data"]["status"] == "awake"
+
+    app.config["WAKEUP_TOKEN"] = "cron-secret"
+    assert client.get("/api/v1/wakeup").status_code == 401
+    assert client.get("/api/v1/wakeup", headers={"X-Wakeup-Token": "wrong"}).status_code == 401
+    authorized = client.get("/api/v1/wakeup", headers={"X-Wakeup-Token": "cron-secret"})
+    assert authorized.status_code == 200
+    assert authorized.get_json()["success"] is True
+
+
 def test_unknown_route_returns_json_envelope(client):
     response = client.get("/api/v1/does-not-exist")
     assert response.status_code == 404

@@ -100,6 +100,24 @@ def test_production_rejects_default_secret_key():
         raise AssertionError("production must reject the development default SECRET_KEY")
 
 
+def test_production_normalizes_auto_queue_backend(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.auth_providers.create_auth_provider",
+        lambda app: object(),
+    )
+    app = create_app(
+        "production",
+        {
+            "REDIS_URL": "redis://localhost:6379/0",
+            "QUEUE_BACKEND": "auto",
+            "RATE_LIMIT_BACKEND": "redis",
+            "SECRET_KEY": "a-very-long-production-secret-key-1234567890",
+            "OUTBOX_RELAY_ENABLED": False,
+        },
+    )
+    assert app.config["QUEUE_BACKEND"] == "rq"
+
+
 class _FakeSharedRedis:
     """Shared fake Redis that implements the limiter Lua contract for two app instances."""
 

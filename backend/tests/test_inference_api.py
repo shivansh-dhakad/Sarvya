@@ -68,11 +68,10 @@ class StubEngine:
         self.fail_always = False
         self.calls = 0
 
-    model_versions = {"main": "stub-main@1088+tta", "secondary": "stub-secondary@640"}
+    model_versions = {"main": "stub-main@1088+tta"}
     ensemble_metadata = {
         "preset": "final",
-        "strategy": "stub ensemble",
-        "fusion": {"method": "weighted_box_fusion", "iou_threshold": 0.55, "model_weights": [1.0, 1.0]},
+        "strategy": "single YOLO26s 1024 model",
     }
 
     def predict(self, rgb):
@@ -85,8 +84,8 @@ class StubEngine:
             rows.append((cls_id, score, min(x1, width - 1.0), min(y1, height - 1.0), min(x2, float(width)), min(y2, float(height))))
         return {
             "detections": rows,
-            "raw_counts": {"main": len(rows), "secondary": len(rows), "fused": len(rows)},
-            "timings": {"main_ms": 8.0, "secondary_ms": 4.0, "fusion_ms": 0.5, "total_ms": 12.5},
+            "raw_counts": {"main": len(rows), "fused": len(rows)},
+            "timings": {"main_ms": 8.0, "fusion_ms": 0.0, "total_ms": 8.0},
             "ensemble_metadata": self.ensemble_metadata,
             "model_versions": self.model_versions,
         }
@@ -253,9 +252,9 @@ def test_worker_persists_predictions_preview_and_notifies(client, world, stub_en
     box = data["bounding_boxes"][0]
     assert box["class_code"] == "D40" and box["confidence"] == 0.91
     assert box["x_min"] == 100.0 and box["y_max"] == 260.0
-    assert data["ensemble_metadata"]["fusion"]["iou_threshold"] == 0.55
+    assert data["ensemble_metadata"]["strategy"] == "single YOLO26s 1024 model"
     assert data["model_versions"]["main"].startswith("stub-main")
-    assert data["inference_duration"]["milliseconds"] == 12.5
+    assert data["inference_duration"]["milliseconds"] == 8.0
     assert data["image_quality_warnings"] == []
     assert data["requires_manual_review"] is False
     assert data["manual_review"]["requested"] is False
@@ -493,7 +492,7 @@ def test_json_report_idempotency_keeps_existing_contract(client, world, stub_eng
     assert data["decision"] is None
     assert data["bounding_boxes"] == []
     assert data["inference_duration"] is None
-    assert data["ensemble_metadata"]["fusion"]["method"] == "weighted_box_fusion"
+    assert data["ensemble_metadata"]["strategy"] == "single YOLO26s 1024 model"
     assert data["model_versions"]["main"]
 
 
@@ -915,7 +914,6 @@ def test_health_endpoints_report_inference_and_worker_state(app, client, world, 
     detail = client.get("/api/v1/health/inference").get_json()["data"]
     assert detail["status"] == "ok"
     assert detail["queue"]["backend"] == "memory"
-    assert detail["settings"]["wbf_iou"] == 0.55
     assert detail["settings"]["confidence_threshold"] == 0.25
     assert detail["engine"]["main_weights"] == "yolo26s(1024).pt"
     assert detail["engine"]["engine_loaded_in_this_process"] is True
