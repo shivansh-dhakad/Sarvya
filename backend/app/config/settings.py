@@ -73,6 +73,9 @@ class BaseConfig:
 
     # Flask / security
     SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-secret-change-me")
+    # Optional shared secret for the lightweight Render keep-alive endpoint.
+    # When set, callers must send it in the X-Wakeup-Token header.
+    WAKEUP_TOKEN = os.getenv("WAKEUP_TOKEN", "").strip()
     JSON_SORT_KEYS = False
     PROPAGATE_EXCEPTIONS = False
 
