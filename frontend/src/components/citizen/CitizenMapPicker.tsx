@@ -35,10 +35,10 @@ export function CitizenMapPicker({
       zoom: latitude !== null && longitude !== null ? 16 : 5,
       scrollWheelZoom: false,
     });
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", {
       maxZoom: 19,
       attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+        'Sources: <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a>, HERE, Garmin, USGS, Intermap, NRCan, Esri Japan, METI, Esri China, Esri Korea, Esri (Thailand), NGCC, &copy; OpenStreetMap contributors, and the GIS User Community',
     }).addTo(map);
     map.on("click", (event: L.LeafletMouseEvent) => {
       onSelectRef.current(
