@@ -1048,7 +1048,6 @@ export interface AdminMonitoringData {
       engine_loaded_in_this_process: boolean;
       configured_device: string;
       main_weights: string;
-      secondary_weights: string;
       queue_backend: string;
     };
     settings: Record<string, unknown>;
@@ -1067,7 +1066,6 @@ export interface AdminMonitoringData {
   model_versions: {
     configured: {
       main_weights: string;
-      secondary_weights: string;
       device: string;
     };
     observed: string[];

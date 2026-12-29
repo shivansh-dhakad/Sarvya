@@ -138,12 +138,6 @@ export function MonitoringPage() {
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2 py-2">
-                  <dt className="font-label text-label-sm text-light-on-surface-variant">Secondary weights</dt>
-                  <dd className="font-mono text-mono-sm text-light-on-surface">
-                    {data.model_versions.configured.secondary_weights || "—"}
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-2 py-2">
                   <dt className="font-label text-label-sm text-light-on-surface-variant">Device</dt>
                   <dd className="font-mono text-mono-sm text-light-on-surface">
                     {data.model_versions.configured.device || "auto"}
