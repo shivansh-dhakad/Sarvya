@@ -13,7 +13,8 @@ GeoAlchemy2==0.16.0
 
 # Configuration, auth and HTTP
 python-dotenv==1.0.1
-PyJWT==2.10.1
+# PyJWT needs its crypto extra for Supabase's ES256/RS256 signing keys.
+PyJWT[crypto]==2.10.1
 requests==2.32.3
 
 # Phase 2: inference service (YOLO26s ensemble) and asynchronous job queue
