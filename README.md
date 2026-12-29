@@ -125,7 +125,7 @@ export FLASK_APP=app
 
 Linux/macOS: activate `.venv`, then run the same `flask`/`python` commands. On Windows you can also run `start.bat` from the project root after installation.
 
-Demo accounts from `flask seed-demo` (local demos only; change or remove before deployment):
+Demo accounts from `flask seed-demo` (the Render demo deployment provisions these accounts):
 
 | Role | Email | Password |
 |------|-------|----------|
