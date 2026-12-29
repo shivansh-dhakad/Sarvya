@@ -67,7 +67,26 @@ export function CitizenDashboard() {
     data?.recent_reports.find((report) => report.jurisdiction)?.jurisdiction?.name ??
     dict.dashboard.defaultWard;
 
-  const mapMarkers: MapMarker[] = (data?.map_reports ?? []).map((item) => ({
+  // The dashboard endpoint returns a dedicated map list, but use the recent
+  // report payload as a fallback. This keeps a saved location visible if a
+  // deployment returns the report correctly but omits the map query result.
+  const mapReports =
+    data?.map_reports && data.map_reports.length > 0
+      ? data.map_reports
+      : (data?.recent_reports ?? [])
+          .filter((report) => report.location !== null)
+          .map((report) => ({
+            id: report.id,
+            reference_code: report.reference_code,
+            status: report.status,
+            damage_type: report.damage_type,
+            location: report.location!,
+            location_verified: Boolean(report.location_verified),
+            ticket_id: report.ticket?.id ?? null,
+            ticket_number: report.ticket?.ticket_number ?? null,
+          }));
+
+  const mapMarkers: MapMarker[] = mapReports.map((item) => ({
     id: item.id,
     latitude: item.location.latitude,
     longitude: item.location.longitude,
