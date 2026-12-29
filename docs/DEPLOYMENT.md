@@ -79,6 +79,7 @@ Production mode requires Redis + RQ (`QUEUE_BACKEND=rq`) for asynchronous YOLO26
 |----------|---------------|
 | `APP_ENV` | `production` |
 | `SECRET_KEY` | Long random string (generate via Render's **Generate** button or `openssl rand -hex 32`) |
+| `WAKEUP_TOKEN` | Optional random secret for the keep-alive endpoint; send it as `X-Wakeup-Token` |
 | `DATABASE_URL` | `postgresql+psycopg2://postgres.<ref>:<password>@<host>:5432/postgres` |
 | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
 | `SUPABASE_PUBLISHABLE_KEY` | Your Supabase publishable key (`sb_publishable_...`) |
@@ -100,6 +101,22 @@ Production mode requires Redis + RQ (`QUEUE_BACKEND=rq`) for asynchronous YOLO26
 4. Click **Create Web Service**.
 5. After deployment finishes, copy your backend URL (e.g. `https://sarvya-api.onrender.com`) and verify:
    - `GET https://sarvya-api.onrender.com/api/v1/health` → should return `{"success": true, "data": {"status": "ok", ...}}`.
+
+### Keep the web service warm with a scheduled job
+
+Render can suspend an idle instance on lower-cost plans. Configure `WAKEUP_TOKEN`
+in the web service environment, then have an external cron/job request the
+lightweight endpoint every few minutes:
+
+```bash
+curl --fail --silent --show-error \
+  -H "X-Wakeup-Token: $WAKEUP_TOKEN" \
+  https://sarvya-api.onrender.com/api/v1/wakeup
+```
+
+The endpoint returns `200` without querying the database or loading inference
+models. If `WAKEUP_TOKEN` is left empty, the endpoint remains public for local
+development and simple monitoring jobs.
 
 ### 3.2 Create the First Administrator Account
 Open the Render Web Service **Shell** tab and run:
