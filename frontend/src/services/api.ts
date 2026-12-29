@@ -1,7 +1,10 @@
 import axios, { AxiosError, AxiosResponse, InternalAxiosRequestConfig } from "axios";
 import type { ApiEnvelope, ApiErrorEnvelope, Paged, Pagination, TokenPair } from "../types";
 
-const configuredBase = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:5000/api/v1";
+// The Render API is the production-safe fallback when Vercel has not injected
+// VITE_API_BASE_URL at build time. Local development can still override this
+// with frontend/.env.
+const configuredBase = import.meta.env.VITE_API_BASE_URL ?? "https://sarvya.onrender.com/api/v1";
 export const API_BASE_URL = configuredBase.replace(/\/+$/, "");
 export const API_ORIGIN = API_BASE_URL.replace(/\/api\/v1$/, "");
 
