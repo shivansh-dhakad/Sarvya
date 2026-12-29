@@ -35,9 +35,10 @@ export function CitizenMapPicker({
       zoom: latitude !== null && longitude !== null ? 16 : 5,
       scrollWheelZoom: false,
     });
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
-      attribution: "&copy; OpenStreetMap contributors",
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
     }).addTo(map);
     map.on("click", (event: L.LeafletMouseEvent) => {
       onSelectRef.current(

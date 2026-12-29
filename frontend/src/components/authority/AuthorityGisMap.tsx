@@ -105,9 +105,10 @@ export function AuthorityGisMap({
       zoomControl: true,
       preferCanvas: false,
     });
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
-      attribution: "&copy; OpenStreetMap contributors",
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
     }).addTo(map);
     const baseLayers: Record<string, L.LayerGroup> = {
       jurisdictions: L.layerGroup().addTo(map),
