@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, g, request
 
 from app.middleware.auth import authenticate
+from app.middleware.rate_limit import rate_limit
 from app.middleware.rbac import require_roles, require_roles_or_permission
 from app.services import inference_service, report_service
 from app.services.inference import jobs as inference_jobs
@@ -35,6 +36,7 @@ def _idempotency_header() -> str | None:
 @bp.post("")
 @authenticate
 @require_roles("citizen")
+@rate_limit("report_submit", max_requests=30)
 def create_report():
     """Submit a report. Accepts JSON or multipart/form-data (with `images` files).
 

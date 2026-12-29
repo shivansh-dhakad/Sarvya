@@ -5,7 +5,7 @@ from flask import Blueprint, current_app, g, request
 
 from app.middleware.auth import authenticate
 from app.middleware.rbac import require_roles, require_roles_or_permission
-from app.services import scoring_service, ticket_service
+from app.services import repair_service, scoring_service, ticket_service
 from app.utils.http import json_body
 from app.utils.responses import created_response, paginated_response, success_response
 from app.utils.validators import parse_pagination
@@ -126,19 +126,112 @@ def update_assignment(ticket_id, assignment_id):
     return success_response(ticket_service.serialize_ticket(ticket), message="Assignment updated.")
 
 
+def _evidence_payload() -> dict:
+    if (request.mimetype or "").startswith("multipart/form-data"):
+        return request.form.to_dict(flat=True)
+    return request.get_json(silent=True) or {}
+
+
 @bp.post("/<uuid:ticket_id>/evidence")
 @authenticate
 @require_roles_or_permission("tickets.manage", "authority")
 def add_evidence(ticket_id):
     file_storage = request.files.get("file")
+    payload = _evidence_payload()
     evidence = ticket_service.add_evidence(
         g.current_user,
         ticket_id,
         file_storage,
-        evidence_type=request.form.get("evidence_type"),
-        note=request.form.get("note"),
+        evidence_type=payload.get("evidence_type") or request.form.get("evidence_type"),
+        note=payload.get("note") or request.form.get("note"),
+        payload=payload,
     )
     return created_response(evidence, message="Repair evidence added.")
+
+
+@bp.post("/<uuid:ticket_id>/repair-evidence")
+@bp.post("/<uuid:ticket_id>/evidence/after")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def upload_after_repair_evidence(ticket_id):
+    """Upload after-repair evidence with GPS metadata and run automatic verification checks."""
+    file_storage = request.files.get("file") or request.files.get("image") or request.files.get("photo")
+    evidence = repair_service.upload_after_repair_evidence(
+        g.current_user, ticket_id, file_storage, _evidence_payload()
+    )
+    return created_response(evidence, message="After-repair evidence submitted for verification.")
+
+
+@bp.get("/<uuid:ticket_id>/verification")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def get_verification(ticket_id):
+    ticket = ticket_service.get_ticket(g.current_user, ticket_id)
+    latest = repair_service.latest_after_evidence(ticket)
+    settings = scoring_service.get_active_settings()
+    deadline = repair_service.reporter_feedback_deadline(ticket, settings)
+    return success_response(
+        {
+            "ticket_id": str(ticket.id),
+            "ticket_number": ticket.ticket_number,
+            "status": ticket.status.value,
+            "repair_submitted_at": ticket.repair_submitted_at.isoformat() if ticket.repair_submitted_at else None,
+            "verification_started_at": ticket.verification_started_at.isoformat() if ticket.verification_started_at else None,
+            "approved_at": ticket.approved_at.isoformat() if ticket.approved_at else None,
+            "closed_at": ticket.closed_at.isoformat() if ticket.closed_at else None,
+            "reopened_at": ticket.reopened_at.isoformat() if ticket.reopened_at else None,
+            "reopen_count": ticket.reopen_count or 0,
+            "feedback_deadline": deadline.isoformat() if deadline else None,
+            "feedback_window_hours": settings["reporter_feedback_window_hours"],
+            "feedback": [item.to_dict() for item in (ticket.feedback or [])],
+            "evidence": [repair_service.serialize_evidence_with_url(item) for item in ticket.evidence if not item.is_deleted],
+            "latest_evidence_id": str(latest.id) if latest else None,
+            "latest_evidence_status": latest.verification_status if latest else None,
+            "can_approve": bool(latest and not repair_service._validate_evidence_for_approval(latest)),
+            "blocking_issues": repair_service._validate_evidence_for_approval(latest) if latest else ["No after-repair evidence submitted."],
+        }
+    )
+
+
+@bp.post("/<uuid:ticket_id>/verification/start")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def start_verification(ticket_id):
+    ticket = repair_service.start_verification(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Verification started.")
+
+
+@bp.post("/<uuid:ticket_id>/verification/decision")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def verification_decision(ticket_id):
+    ticket = repair_service.decide_verification(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Verification decision recorded.")
+
+
+@bp.post("/<uuid:ticket_id>/verification/timeout-decision")
+@bp.post("/<uuid:ticket_id>/reviewer-decision")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def reviewer_timeout_decision(ticket_id):
+    ticket = repair_service.reviewer_timeout_decision(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Reviewer decision recorded.")
+
+
+@bp.post("/<uuid:ticket_id>/close")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def close_ticket(ticket_id):
+    ticket = repair_service.close_ticket(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Ticket closed.")
+
+
+@bp.post("/<uuid:ticket_id>/reopen")
+@authenticate
+@require_roles_or_permission("tickets.manage", "authority")
+def reopen_ticket(ticket_id):
+    ticket = repair_service.reopen_ticket(g.current_user, ticket_id, json_body())
+    return success_response(ticket_service.serialize_ticket(ticket), message="Ticket reopened.")
 
 
 @bp.post("/<uuid:ticket_id>/reports")

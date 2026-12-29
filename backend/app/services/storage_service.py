@@ -226,6 +226,73 @@ def verify_local_signature(storage_path: str, exp_raw: str | None, sig: str | No
     return hmac.compare_digest(expected, sig)
 
 
+def can_user_access_file(user, file_path: str) -> bool:
+    """Check whether a signed-in user may read a stored local file by bearer token.
+
+    Signed URLs remain capability links. Bearer access must enforce the same rules:
+    citizens can read only their own redacted evidence/previews; authority users can
+    read only files belonging to their own jurisdiction; raw originals require a
+    signed URL for citizens. Admins can read all evidence.
+    """
+    from sqlalchemy import or_, select
+
+    from app.extensions import db
+    from app.models import DamageTicket, InferencePrediction, RepairEvidence, Report, ReportImage
+    from app.utils.security import role_value
+
+    role = role_value(user.role)
+    if role == "admin":
+        return True
+
+    # Report images: original and redacted copies.
+    image_row = db.session.execute(
+        select(Report.reporter_id, Report.jurisdiction_id, ReportImage.storage_path, ReportImage.redacted_storage_path)
+        .join(ReportImage, ReportImage.report_id == Report.id)
+        .where(
+            or_(ReportImage.storage_path == file_path, ReportImage.redacted_storage_path == file_path),
+            Report.deleted_at.is_(None),
+        )
+    ).first()
+    if image_row is not None:
+        if role == "authority":
+            return user.jurisdiction_id is not None and image_row.jurisdiction_id == user.jurisdiction_id
+        if role == "citizen":
+            is_derived = image_row.redacted_storage_path == file_path or "/redacted/" in file_path or "/previews/" in file_path
+            return image_row.reporter_id == user.id and is_derived
+        return False
+
+    # Annotated previews (derived, not raw evidence).
+    preview_row = db.session.execute(
+        select(Report.reporter_id, Report.jurisdiction_id)
+        .join(InferencePrediction, InferencePrediction.report_id == Report.id)
+        .where(InferencePrediction.annotated_preview_path == file_path, Report.deleted_at.is_(None))
+    ).first()
+    if preview_row is not None:
+        if role == "authority":
+            return user.jurisdiction_id is not None and preview_row.jurisdiction_id == user.jurisdiction_id
+        if role == "citizen":
+            return preview_row.reporter_id == user.id
+        return False
+
+    # After-repair and inspection evidence.
+    evidence_row = db.session.execute(
+        select(RepairEvidence.ticket_id)
+        .where(RepairEvidence.storage_path == file_path, RepairEvidence.deleted_at.is_(None))
+    ).first()
+    if evidence_row is not None:
+        if role != "authority":
+            return False
+        ticket = db.session.get(DamageTicket, evidence_row.ticket_id)
+        return bool(
+            ticket is not None
+            and ticket.deleted_at is None
+            and user.jurisdiction_id is not None
+            and ticket.jurisdiction_id == user.jurisdiction_id
+        )
+
+    return False
+
+
 def get_image_url(storage_provider: str, storage_path: str, *, ttl_seconds: int | None = None) -> str | None:
     """Return a short-lived signed URL for a stored image (HMAC on local disk, signed URL on Supabase)."""
     config = current_app.config

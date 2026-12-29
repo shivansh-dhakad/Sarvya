@@ -6,6 +6,7 @@ def register_blueprints(app) -> None:
     api = app.config["API_PREFIX"]
 
     from app.routes import (
+        analytics,
         audit_logs,
         auth,
         dashboard,
@@ -38,3 +39,4 @@ def register_blueprints(app) -> None:
     app.register_blueprint(dashboard.bp, url_prefix=f"{api}/dashboard")
     app.register_blueprint(teams.bp, url_prefix=f"{api}/teams")
     app.register_blueprint(events.bp, url_prefix=f"{api}/events")
+    app.register_blueprint(analytics.bp, url_prefix=f"{api}/analytics")

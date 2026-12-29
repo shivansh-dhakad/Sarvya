@@ -22,7 +22,7 @@ from app.models.enums import (
     WorkerStatus,
 )
 from app.models.inference import InferenceJob, InferencePrediction, InferenceWorker
-from app.models.jurisdiction import Jurisdiction, RoadSegment
+from app.models.jurisdiction import Jurisdiction, RoadHealthSnapshot, RoadSegment
 from app.models.notification import AuditLog, Notification
 from app.models.report import Report, ReportImage
 from app.models.scoring import (
@@ -71,6 +71,7 @@ __all__ = [
     "ReportImage",
     "ReportStatus",
     "RoadSegment",
+    "RoadHealthSnapshot",
     "ScoringConfiguration",
     "ScoringFactor",
     "SeverityLevel",

@@ -177,12 +177,14 @@ def _serialize_ticket(ticket: DamageTicket) -> dict:
     return data
 
 
-def get_ticket(actor, ticket_id) -> DamageTicket:
-    ticket = db.session.scalar(
-        select(DamageTicket).options(*_ticket_loaders()).where(
-            DamageTicket.id == coerce_uuid(ticket_id, "ticket_id"), DamageTicket.deleted_at.is_(None)
-        )
+def get_ticket(actor, ticket_id, *, for_update: bool = False) -> DamageTicket:
+    query = select(DamageTicket).options(*_ticket_loaders()).where(
+        DamageTicket.id == coerce_uuid(ticket_id, "ticket_id"), DamageTicket.deleted_at.is_(None)
     )
+    if for_update:
+        # Serialize concurrent authority mutations on PostgreSQL; SQLite ignores FOR UPDATE.
+        query = query.with_for_update()
+    ticket = db.session.scalar(query)
     if ticket is None:
         raise NotFoundError("Ticket not found.")
     _assert_ticket_access(actor, ticket)
@@ -515,7 +517,7 @@ def list_tickets(actor, *, status: str | None = None, priority: str | None = Non
 
 
 def update_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     role = role_value(actor.role)
     before = {
         "title": ticket.title,
@@ -617,7 +619,7 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
     reason = validator.string("reason", max_len=255)
     validator.validate()
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     new_status = TicketStatus(status_raw)
     current = ticket.status
     if new_status == current:
@@ -625,10 +627,62 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
     if new_status not in TICKET_STATUS_TRANSITIONS.get(current, ()):
         raise ValidationError(f"A ticket cannot move from '{current.value}' to '{new_status.value}'.")
 
+    # Every transition records a responsible user, a timestamp and a reason.
+    recorded_reason = (reason or f"Status changed from {current.value} to {new_status.value}").strip()
     now = utcnow()
+
+    # Verification workflow guards.
+    if new_status == TicketStatus.REPAIR_SUBMITTED:
+        if ticket.status == TicketStatus.REPAIR_SUBMITTED:
+            pass
+        elif not any(not item.is_deleted for item in (ticket.evidence or [])):
+            raise ConflictError("Upload after-repair photographic evidence before submitting a repair.")
+    if new_status == TicketStatus.UNDER_VERIFICATION:
+        if not any(not item.is_deleted for item in (ticket.evidence or [])):
+            raise ConflictError("Upload after-repair photographic evidence before verification.")
+    if new_status == TicketStatus.APPROVED:
+        from app.services import repair_service
+
+        latest = repair_service.latest_after_evidence(ticket)
+        if latest is None:
+            raise ConflictError("After-repair evidence is required before approval.")
+        failures = repair_service._validate_evidence_for_approval(latest)
+        if failures:
+            raise ConflictError("Repair verification fails: " + "; ".join(failures))
+        latest.verification_status = "verified"
+        latest.reviewed_by = actor.id
+        latest.reviewed_at = now
+        latest.review_reason = recorded_reason
+        ticket.approved_at = now
+    if new_status == TicketStatus.CLOSED and current == TicketStatus.APPROVED:
+        from app.services import repair_service
+
+        latest = repair_service.latest_after_evidence(ticket)
+        failures = repair_service._validate_evidence_for_approval(latest) if latest is not None else ["No approved evidence found."]
+        if failures:
+            raise ConflictError("Repair verification is incomplete: " + "; ".join(failures))
+        ticket.closed_at = now
+
+    reopened_transition = new_status == TicketStatus.REOPENED or (
+        current in (TicketStatus.RESOLVED, TicketStatus.CLOSED, TicketStatus.REJECTED)
+        and new_status in (TicketStatus.IN_PROGRESS, TicketStatus.REOPENED)
+    )
     ticket.status = new_status
     if new_status == TicketStatus.RESOLVED:
         ticket.resolved_at = now
+    if new_status == TicketStatus.REPAIR_SUBMITTED:
+        ticket.repair_submitted_at = ticket.repair_submitted_at or now
+    if new_status == TicketStatus.UNDER_VERIFICATION:
+        ticket.verification_started_at = ticket.verification_started_at or now
+    if new_status == TicketStatus.CLOSED:
+        ticket.closed_at = ticket.closed_at or now
+        if ticket.resolved_at is None:
+            ticket.resolved_at = now
+    if reopened_transition:
+        ticket.reopened_at = now
+        ticket.reopen_count = (ticket.reopen_count or 0) + 1
+        ticket.approved_at = None
+        ticket.closed_at = None
 
     for link in ticket.report_links:
         report = link.report
@@ -638,13 +692,15 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
             report.status = ReportStatus.RESOLVED
         elif new_status == TicketStatus.REJECTED:
             report.status = ReportStatus.REJECTED
+        elif new_status == TicketStatus.REOPENED:
+            report.status = ReportStatus.LINKED_TO_TICKET
 
     active = ticket.active_assignment()
     if active is not None:
         if new_status == TicketStatus.IN_PROGRESS and active.status == AssignmentStatus.ASSIGNED:
             active.status = AssignmentStatus.ACCEPTED
             active.accepted_at = active.accepted_at or now
-        elif new_status == TicketStatus.RESOLVED:
+        elif new_status in (TicketStatus.RESOLVED, TicketStatus.CLOSED):
             active.status = AssignmentStatus.COMPLETED
             active.completed_at = now
         elif new_status in (TicketStatus.TRIAGED, TicketStatus.REJECTED) and active.is_active:
@@ -656,16 +712,23 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
             from_status=current,
             to_status=new_status,
             changed_by=actor.id,
-            reason=reason,
+            reason=recorded_reason[:255],
+            details={"recorded_reason": recorded_reason},
         )
     )
     for link in ticket.report_links:
         if link.report is None:
             continue
-        if new_status == TicketStatus.IN_PROGRESS and current == TicketStatus.RESOLVED:
+        if new_status == TicketStatus.REOPENED or (
+            new_status == TicketStatus.IN_PROGRESS and current in (TicketStatus.RESOLVED, TicketStatus.CLOSED)
+        ):
             event_type = "ticket_reopened"
         elif new_status == TicketStatus.IN_PROGRESS:
             event_type = "repair_started"
+        elif new_status == TicketStatus.REPAIR_SUBMITTED:
+            event_type = "repair_completed"
+        elif new_status == TicketStatus.APPROVED:
+            event_type = "repair_approved"
         elif new_status == TicketStatus.RESOLVED:
             event_type = "repair_completed"
         elif new_status == TicketStatus.CLOSED:
@@ -675,19 +738,18 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
         notification_service.notify(
             link.report.reporter_id,
             title=f"Ticket {ticket.ticket_number} is now {new_status.value.replace('_', ' ')}",
-            body=reason
-            or f"Status changed from {current.value.replace('_', ' ')} to {new_status.value.replace('_', ' ')}.",
+            body=recorded_reason,
             type=NotificationType.TICKET_UPDATE,
             event_type=event_type,
             metadata={"ticket_number": ticket.ticket_number, "from_status": current.value, "to_status": new_status.value},
             entity_type="ticket",
             entity_id=str(ticket.id),
         )
-    if new_status == TicketStatus.IN_PROGRESS and current == TicketStatus.RESOLVED:
+    if reopened_transition:
         notification_service.notify_authorities(
             ticket.jurisdiction_id,
             title=f"Ticket {ticket.ticket_number} was reopened",
-            body=reason or "A resolved repair was moved back to in progress.",
+            body=recorded_reason,
             event_type="ticket_reopened",
             entity_type="ticket",
             entity_id=str(ticket.id),
@@ -696,7 +758,13 @@ def change_status(actor, ticket_id, payload: dict) -> DamageTicket:
     scoring_service.refresh_road_segment_by_id(ticket.road_segment_id)
     audit_service.log(
         "ticket.status_change", entity_type="ticket", entity_id=str(ticket.id),
-        details={"from": current.value, "to": new_status.value, "reason": reason},
+        details={
+            "from": current.value,
+            "to": new_status.value,
+            "reason": recorded_reason,
+            "responsible_user_id": str(actor.id),
+            "occurred_at": iso(now),
+        },
     )
     db.session.commit()
     return get_ticket(actor, ticket.id)
@@ -711,7 +779,7 @@ def assign_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
     expected_raw = validator.string("expected_completion_date", max_len=64) or validator.string("expected_completion_at", max_len=64)
     validator.validate()
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     if ticket.status in TERMINAL_STATUSES:
         raise ValidationError(f"A ticket in status '{ticket.status.value}' cannot be assigned.")
     if not assignee_id and not team_id:
@@ -850,7 +918,7 @@ def update_assignment(actor, ticket_id, assignment_id, payload: dict) -> DamageT
     if target not in (AssignmentStatus.ACCEPTED, AssignmentStatus.COMPLETED, AssignmentStatus.CANCELLED):
         raise ValidationError("An assignment can only be set to accepted, completed or cancelled.")
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     assignment = next((item for item in ticket.assignments if str(item.id) == str(assignment_id)), None)
     if assignment is None:
         raise NotFoundError("Assignment not found.")
@@ -926,8 +994,17 @@ def update_assignment(actor, ticket_id, assignment_id, payload: dict) -> DamageT
     return get_ticket(actor, ticket.id)
 
 
-def add_evidence(actor, ticket_id, file_storage, *, evidence_type: str | None = None, note: str | None = None) -> dict:
-    ticket = get_ticket(actor, ticket_id)
+def add_evidence(actor, ticket_id, file_storage, *, evidence_type: str | None = None, note: str | None = None,
+                 payload: dict | None = None) -> dict:
+    # After-repair photos with GPS metadata use the full verification workflow.
+    if payload and any(key in payload for key in ("latitude", "longitude", "gps_accuracy_m")):
+        from app.services import repair_service
+
+        merged = dict(payload)
+        if note is not None and "note" not in merged:
+            merged["note"] = note
+        return repair_service.upload_after_repair_evidence(actor, ticket_id, file_storage, merged)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     validator = Validator({"evidence_type": evidence_type, "note": note})
     resolved_type = validator.enum("evidence_type", EvidenceType, default=EvidenceType.COMPLETION.value)
     resolved_note = validator.string("note", max_len=1000)
@@ -966,7 +1043,7 @@ def link_reports_to_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
     note = validator.string("note", max_len=255)
     validator.validate()
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     if ticket.status in (TicketStatus.CLOSED, TicketStatus.REJECTED):
         raise ConflictError("Reports cannot be merged into a closed or rejected ticket.")
     reports = _validate_report_ids(report_ids or [], ticket.jurisdiction_id)
@@ -1062,6 +1139,10 @@ def _build_citizen_timeline(ticket: DamageTicket, citizen_reports: list[Report])
         TicketStatus.TRIAGED: 2,
         TicketStatus.ASSIGNED: 3,
         TicketStatus.IN_PROGRESS: 4,
+        TicketStatus.REOPENED: 4,
+        TicketStatus.REPAIR_SUBMITTED: 5,
+        TicketStatus.UNDER_VERIFICATION: 5,
+        TicketStatus.APPROVED: 5,
         TicketStatus.RESOLVED: 5,
         TicketStatus.CLOSED: 6,
         TicketStatus.REJECTED: -1,
@@ -1084,7 +1165,14 @@ def _build_citizen_timeline(ticket: DamageTicket, citizen_reports: list[Report])
         {"key": "verified", "state": _step_state(2), "timestamp": status_times.get("triaged") or status_times.get("open") or (ticket.created_at.isoformat() if ticket.created_at else None)},
         {"key": "assigned", "state": "completed" if (has_assignment and rank >= 3) else _step_state(3), "timestamp": status_times.get("assigned")},
         {"key": "repair_in_progress", "state": _step_state(4), "timestamp": status_times.get("in_progress")},
-        {"key": "repair_submitted", "state": _step_state(5), "timestamp": status_times.get("resolved") or (ticket.resolved_at.isoformat() if ticket.resolved_at else None)},
+        {
+            "key": "repair_submitted",
+            "state": _step_state(5),
+            "timestamp": status_times.get("repair_submitted")
+            or status_times.get("resolved")
+            or (ticket.repair_submitted_at.isoformat() if ticket.repair_submitted_at else None)
+            or (ticket.resolved_at.isoformat() if ticket.resolved_at else None),
+        },
         {"key": "closed", "state": "completed" if ticket.status == TicketStatus.CLOSED else "pending", "timestamp": status_times.get("closed")},
     ]
 
@@ -1137,6 +1225,11 @@ def get_ticket_tracking(actor, ticket_id) -> dict:
                 "id": str(item.id),
                 "evidence_type": item.evidence_type.value if item.evidence_type else None,
                 "note": item.note,
+                "verification_status": item.verification_status,
+                "location_verified": bool(item.location_verified),
+                "location_distance_m": item.location_distance_m,
+                "gps_accuracy_m": item.gps_accuracy_m,
+                "duplicate_detected": bool(item.duplicate_detected),
                 "captured_at": item.captured_at.isoformat() if item.captured_at else None,
                 "created_at": item.created_at.isoformat() if item.created_at else None,
                 "url": storage_service.get_image_url(item.storage_provider, item.storage_path),
@@ -1179,7 +1272,12 @@ def get_ticket_tracking(actor, ticket_id) -> dict:
         "repair_evidence": evidence_items,
         "my_reports": my_report_links,
         "feedback": feedback_items,
-        "can_submit_feedback": role == "citizen" and ticket.status == TicketStatus.RESOLVED,
+        "can_submit_feedback": role == "citizen" and ticket.status in (
+            TicketStatus.REPAIR_SUBMITTED,
+            TicketStatus.UNDER_VERIFICATION,
+            TicketStatus.APPROVED,
+            TicketStatus.RESOLVED,
+        ),
     }
 
 
@@ -1191,9 +1289,11 @@ def submit_citizen_feedback(user, ticket_id, payload: dict) -> dict:
     """
     validator = Validator(payload)
     feedback_type = validator.string(
-        "feedback_type", required=True, choices=["confirm_repair", "dispute_repair"]
+        "feedback_type", required=True, choices=["confirm_repair", "dispute_repair", "comment"]
     )
-    comment = validator.string("comment", required=(feedback_type == "dispute_repair"), min_len=3, max_len=1000)
+    comment = validator.string(
+        "comment", required=(feedback_type in ("dispute_repair", "comment")), min_len=3, max_len=1000
+    )
     validator.validate()
 
     ticket = db.session.scalar(
@@ -1210,7 +1310,12 @@ def submit_citizen_feedback(user, ticket_id, payload: dict) -> dict:
     )
     if linked_report is None:
         raise AuthorizationError("You can only provide feedback on tickets linked to your own reports.")
-    if ticket.status != TicketStatus.RESOLVED:
+    if ticket.status not in (
+        TicketStatus.REPAIR_SUBMITTED,
+        TicketStatus.UNDER_VERIFICATION,
+        TicketStatus.APPROVED,
+        TicketStatus.RESOLVED,
+    ):
         raise ConflictError("Repair feedback can only be submitted once a repair has been submitted for review.")
 
     feedback = CitizenTicketFeedback(
@@ -1222,6 +1327,51 @@ def submit_citizen_feedback(user, ticket_id, payload: dict) -> dict:
     )
     db.session.add(feedback)
     db.session.flush()
+
+    if feedback_type == "comment":
+        db.session.add(
+            TicketStatusHistory(
+                ticket_id=ticket.id,
+                from_status=ticket.status,
+                to_status=ticket.status,
+                changed_by=user.id,
+                reason=f"Citizen comment: {comment}"[:255],
+                details={"feedback_id": str(feedback.id), "feedback_type": feedback_type},
+            )
+        )
+        officers = db.session.scalars(
+            select(User).where(
+                User.jurisdiction_id == ticket.jurisdiction_id,
+                User.role == UserRole.AUTHORITY,
+                User.is_active.is_(True),
+                User.deleted_at.is_(None),
+            )
+        ).all()
+        for officer in officers:
+            notification_service.notify(
+                officer.id,
+                title=f"Citizen commented on repair for {ticket.ticket_number}",
+                body=comment,
+                type=NotificationType.TICKET_UPDATE,
+                event_type="citizen_feedback",
+                metadata={"ticket_number": ticket.ticket_number, "feedback_type": feedback_type},
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+            )
+        audit_service.log(
+            "ticket.citizen_comment",
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+            actor_id=user.id,
+            details={"feedback_id": str(feedback.id), "feedback_type": feedback_type, "comment": comment},
+        )
+        db.session.commit()
+        return {
+            "feedback": feedback.to_dict(),
+            "ticket_status": ticket.status.value,
+            "closed": False,
+            "message": "Comment added to the repair verification.",
+        }
 
     action_label = "confirmed" if feedback_type == "confirm_repair" else "disputed"
     db.session.add(
@@ -1457,7 +1607,7 @@ def add_investigation_note(actor, ticket_id, payload: dict) -> dict:
     report_id = validator.uuid("report_id")
     validator.validate()
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     if report_id is not None:
         linked_ids = {str(link.report_id) for link in ticket.report_links}
         if str(report_id) not in linked_ids:
@@ -1535,7 +1685,7 @@ def review_ticket_report(actor, ticket_id, report_id, payload: dict) -> dict:
             details=[{"field": "reason", "message": "Explain why the report is rejected."}],
         )
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     parsed_report_id = coerce_uuid(report_id, "report_id")
     link = next((item for item in ticket.report_links if item.report_id == parsed_report_id), None)
     if link is None or link.report is None:
@@ -1627,7 +1777,7 @@ def escalate_ticket(actor, ticket_id, payload: dict) -> DamageTicket:
     reason = validator.string("reason", required=True, min_len=3, max_len=255)
     validator.validate()
 
-    ticket = get_ticket(actor, ticket_id)
+    ticket = get_ticket(actor, ticket_id, for_update=True)
     if ticket.status in TERMINAL_STATUSES:
         raise ValidationError(f"A ticket in status '{ticket.status.value}' cannot be escalated.")
     previous_priority = ticket.priority.value if ticket.priority else None

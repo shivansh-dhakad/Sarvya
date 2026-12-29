@@ -71,6 +71,10 @@ class RoadSegment(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     near_school_hospital: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     jurisdiction = relationship("Jurisdiction", back_populates="road_segments")
+    health_snapshots = relationship(
+        "RoadHealthSnapshot", back_populates="road_segment", cascade="all, delete-orphan",
+        order_by="RoadHealthSnapshot.calculated_at",
+    )
 
     __table_args__ = (
         UniqueConstraint("jurisdiction_id", "road_code", name="uq_road_segments_jurisdiction_code"),
@@ -105,3 +109,35 @@ class RoadSegment(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             }
         )
         return data
+
+
+class RoadHealthSnapshot(UUIDMixin, db.Model):
+    """Append-only record of one road health calculation (score trends and audit trail)."""
+
+    __tablename__ = "road_health_snapshots"
+
+    road_segment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("road_segments.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    condition_score: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    health_grade: Mapped[str] = mapped_column(String(24), nullable=False, default="not_assessed")
+    active_ticket_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    factors: Mapped[dict | None] = mapped_column(sa.JSON, nullable=True)
+    trigger: Mapped[str] = mapped_column(String(48), nullable=False, default="calculation", server_default="calculation")
+    calculated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+
+    road_segment = relationship("RoadSegment", back_populates="health_snapshots")
+
+    __table_args__ = (Index("ix_road_health_snapshots_segment_time", "road_segment_id", "calculated_at"),)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": str(self.id),
+            "road_segment_id": uuid_str(self.road_segment_id),
+            "condition_score": float(self.condition_score) if self.condition_score is not None else None,
+            "health_grade": self.health_grade,
+            "active_ticket_count": self.active_ticket_count or 0,
+            "factors": self.factors or {},
+            "trigger": self.trigger,
+            "calculated_at": iso(self.calculated_at),
+        }

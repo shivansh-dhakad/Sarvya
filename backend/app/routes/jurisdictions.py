@@ -23,8 +23,11 @@ def public_jurisdictions():
 @bp.get("")
 @authenticate
 def list_jurisdictions():
-    include_inactive = request.args.get("include_inactive", "").lower() == "true" and role_value(g.current_user.role) == "admin"
+    role = role_value(g.current_user.role)
+    include_inactive = request.args.get("include_inactive", "").lower() == "true" and role == "admin"
     items = jurisdiction_service.list_jurisdictions(include_inactive=include_inactive)
+    if role == "authority":
+        items = [item for item in items if item.id == g.current_user.jurisdiction_id]
     return success_response([item.to_dict() for item in items])
 
 

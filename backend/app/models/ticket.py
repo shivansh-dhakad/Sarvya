@@ -67,6 +67,14 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     last_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Repair verification workflow fields.
+    repair_submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verification_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reopened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    reporter_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -141,6 +149,12 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "location": self.location.to_dict() if hasattr(self.location, "to_dict") else None,
             "sla_due_at": iso(self.sla_due_at),
             "resolved_at": iso(self.resolved_at),
+            "repair_submitted_at": iso(self.repair_submitted_at),
+            "verification_started_at": iso(self.verification_started_at),
+            "approved_at": iso(self.approved_at),
+            "closed_at": iso(self.closed_at),
+            "reopened_at": iso(self.reopened_at),
+            "reopen_count": self.reopen_count or 0,
             "created_at": iso(self.created_at),
             "updated_at": iso(self.updated_at),
             "assignee": active.assignee.to_summary() if active and active.assignee else None,
@@ -193,7 +207,7 @@ class DamageTicket(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
                 ],
                 "assignments": [assignment.to_dict() for assignment in self.assignments],
                 "status_history": [entry.to_dict() for entry in self.status_history],
-                "evidence": [item.to_dict() for item in self.evidence],
+                "evidence": [item.to_dict() for item in self.evidence if not item.is_deleted],
             }
         )
         return data
@@ -363,9 +377,28 @@ class RepairEvidence(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     location: Mapped[object | None] = mapped_column(Geography("POINT"), nullable=True)
     captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # After-repair evidence verification fields.
+    gps_accuracy_m: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    perceptual_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    image_width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    image_height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="pending", server_default="pending"
+    )
+    verification_checks: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    yolo_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    quality_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    location_distance_m: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    location_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    similarity_score: Mapped[float | None] = mapped_column(sa.Float, nullable=True)
+    duplicate_detected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     ticket = relationship("DamageTicket", back_populates="evidence")
     uploader = relationship("User", foreign_keys=[uploaded_by])
+    reviewer = relationship("User", foreign_keys=[reviewed_by])
 
     def to_dict(self) -> dict:
         return {
@@ -373,6 +406,7 @@ class RepairEvidence(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "ticket_id": uuid_str(self.ticket_id),
             "assignment_id": uuid_str(self.assignment_id),
             "uploaded_by": uuid_str(self.uploaded_by),
+            "uploader": self.uploader.to_summary() if self.uploader else None,
             "evidence_type": self.evidence_type.value if self.evidence_type else None,
             "storage_provider": self.storage_provider,
             "storage_path": self.storage_path,
@@ -380,8 +414,23 @@ class RepairEvidence(UUIDMixin, TimestampMixin, SoftDeleteMixin, db.Model):
             "mime_type": self.mime_type,
             "size_bytes": self.size_bytes,
             "checksum_sha256": self.checksum_sha256,
+            "perceptual_hash": self.perceptual_hash,
+            "image_width": self.image_width,
+            "image_height": self.image_height,
+            "verification_status": self.verification_status,
+            "verification_checks": self.verification_checks,
+            "yolo_result": self.yolo_result,
+            "quality_result": self.quality_result,
+            "location_distance_m": self.location_distance_m,
+            "location_verified": bool(self.location_verified),
+            "similarity_score": self.similarity_score,
+            "duplicate_detected": bool(self.duplicate_detected),
+            "review_reason": self.review_reason,
+            "reviewed_by": uuid_str(self.reviewed_by),
+            "reviewed_at": iso(self.reviewed_at),
             "note": self.note,
             "location": self.location.to_dict() if hasattr(self.location, "to_dict") else None,
+            "gps_accuracy_m": self.gps_accuracy_m,
             "captured_at": iso(self.captured_at),
             "created_at": iso(self.created_at),
         }
@@ -405,7 +454,7 @@ class CitizenTicketFeedback(UUIDMixin, TimestampMixin, db.Model):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    feedback_type: Mapped[str] = mapped_column(String(24), nullable=False)  # confirm_repair | dispute_repair
+    feedback_type: Mapped[str] = mapped_column(String(24), nullable=False)  # confirm_repair | dispute_repair | comment
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     ticket = relationship("DamageTicket", back_populates="feedback")
@@ -414,7 +463,7 @@ class CitizenTicketFeedback(UUIDMixin, TimestampMixin, db.Model):
 
     __table_args__ = (
         sa.CheckConstraint(
-            "feedback_type IN ('confirm_repair', 'dispute_repair')",
+            "feedback_type IN ('confirm_repair', 'dispute_repair', 'comment')",
             name="ck_citizen_ticket_feedback_type",
         ),
         Index("ix_citizen_ticket_feedback_ticket_created", "ticket_id", "created_at"),

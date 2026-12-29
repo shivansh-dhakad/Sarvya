@@ -129,6 +129,13 @@ class BaseConfig:
     DEFAULT_PAGE_SIZE = 20
     MAX_PAGE_SIZE = 100
 
+    # Rate limiting --------------------------------------------------------------
+    # auto = Redis when RATE_LIMIT_REDIS_URL or REDIS_URL is set, else in-memory.
+    # redis = shared across API workers; memory = single process (development/tests only).
+    RATE_LIMIT_BACKEND = os.getenv("RATE_LIMIT_BACKEND", "auto").strip().lower()
+    RATE_LIMIT_REDIS_URL = os.getenv("RATE_LIMIT_REDIS_URL", "").strip()
+    RATE_LIMIT_KEY_PREFIX = os.getenv("RATE_LIMIT_KEY_PREFIX", "pavexa:rate-limit").strip() or "pavexa:rate-limit"
+
     # Logging --------------------------------------------------------------------
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
     LOG_FORMAT = os.getenv("LOG_FORMAT", "json").lower()
@@ -210,6 +217,7 @@ class TestingConfig(BaseConfig):
     JWT_ACCESS_TOKEN_TTL_MINUTES = 30
     # Tests drive the job functions directly: no background threads or Redis.
     QUEUE_BACKEND = "memory"
+    RATE_LIMIT_BACKEND = "memory"
     OUTBOX_RELAY_ENABLED = False
     INFERENCE_WARMUP_ENABLED = False
 

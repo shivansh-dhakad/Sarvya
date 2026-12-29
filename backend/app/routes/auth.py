@@ -4,6 +4,7 @@ from __future__ import annotations
 from flask import Blueprint, g
 
 from app.middleware.auth import authenticate
+from app.middleware.rate_limit import rate_limit
 from app.models import UserRole
 from app.services import user_service
 from app.services.auth_service import AuthService
@@ -16,6 +17,7 @@ bp = Blueprint("auth", __name__)
 
 
 @bp.post("/register")
+@rate_limit("auth_register", max_requests=10)
 def register():
     data = json_body()
     # Privileged roles and scopes must never be self-assigned through public registration.
@@ -42,6 +44,7 @@ def register():
 
 
 @bp.post("/login")
+@rate_limit("auth_login", max_requests=20)
 def login():
     data = json_body()
     validator = Validator(data)
@@ -54,6 +57,7 @@ def login():
 
 
 @bp.post("/refresh")
+@rate_limit("auth_refresh", max_requests=30)
 def refresh():
     data = json_body()
     validator = Validator(data)

@@ -5,7 +5,7 @@ import logging
 import time
 import uuid
 
-from flask import Flask, g, request
+from flask import Flask, current_app, g, request
 
 from app.config import get_config
 from app.extensions import cors, db, migrate
@@ -26,6 +26,13 @@ def create_app(config_name: str | None = None, overrides: dict | None = None) ->
             raise RuntimeError("REDIS_URL is required in production (inference jobs use Redis + RQ).")
         if (app.config.get("QUEUE_BACKEND") or "").lower() != "rq":
             raise RuntimeError("QUEUE_BACKEND must be 'rq' in production.")
+        secret = str(app.config.get("SECRET_KEY") or "")
+        if len(secret) < 32 or secret in {"dev-only-secret-change-me", "change-me-to-a-long-random-string"}:
+            raise RuntimeError("SECRET_KEY must be a unique random value of at least 32 characters in production.")
+        from app.middleware.rate_limit import resolve_rate_limit_backend
+
+        if resolve_rate_limit_backend(app.config) != "redis":
+            raise RuntimeError("RATE_LIMIT_BACKEND must use Redis in production so limits are shared across workers.")
 
     from app.utils.logging import configure_logging
 
@@ -92,6 +99,9 @@ def _register_request_hooks(app: Flask) -> None:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self)")
+        if current_app.config.get("ENVIRONMENT") == "production":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.path.startswith("/api/"):
             request_logger.info(
                 "%s %s -> %s", request.method, request.path, response.status_code,

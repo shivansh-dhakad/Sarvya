@@ -36,6 +36,8 @@ from app.models import (
     factor_sort_key,
     ScoringConfiguration,
     ScoringFactor,
+    RepairEvidence,
+    RoadHealthSnapshot,
     TicketPriority,
     TicketReport,
     TicketScoreSnapshot,
@@ -73,6 +75,31 @@ DEFAULT_SETTINGS: dict[str, float | int] = {
     "hotspot_min_reporters": 10,
     "hotspot_min_cluster_reporters": 3,
     "road_segment_max_distance_m": 30,
+    # Repair verification settings.
+    "evidence_max_distance_m": 30,
+    "reporter_feedback_window_hours": 72,
+    "photo_duplicate_similarity_threshold": 0.92,
+    "photo_similarity_review_threshold": 0.82,
+    # Road health formula and grade boundaries.
+    "health_healthy_min": 85,
+    "health_good_min": 70,
+    "health_needs_attention_min": 50,
+    "health_poor_min": 30,
+    "health_penalty_low": 4,
+    "health_penalty_medium": 8,
+    "health_penalty_high": 14,
+    "health_penalty_critical": 25,
+    "health_severity_weight": 10,
+    "health_reopened_penalty": 15,
+    "health_repair_bonus_per_ticket": 2,
+    "health_repair_bonus_max": 10,
+    "health_inspection_recent_days": 180,
+    "health_inspection_stale_days": 365,
+    "health_inspection_recent_bonus": 5,
+    "health_inspection_stale_penalty": 5,
+    "health_evidence_coverage_target": 1.0,
+    "health_missing_evidence_penalty": 6,
+    "health_uninspected_cap": 84,
 }
 
 DEFAULT_SCORING_FACTORS: list[dict[str, Any]] = [
@@ -132,10 +159,15 @@ ACTIVE_TICKET_STATUSES = (
     TicketStatus.TRIAGED,
     TicketStatus.ASSIGNED,
     TicketStatus.IN_PROGRESS,
+    TicketStatus.REPAIR_SUBMITTED,
+    TicketStatus.UNDER_VERIFICATION,
+    TicketStatus.REOPENED,
 )
-REPAIRED_TICKET_STATUSES = (TicketStatus.RESOLVED, TicketStatus.CLOSED)
+REPAIRED_TICKET_STATUSES = (TicketStatus.APPROVED, TicketStatus.RESOLVED, TicketStatus.CLOSED)
+VERIFIED_EVIDENCE_STATUSES = ("passed", "verified")
+HEALTH_GRADES = ("healthy", "good", "needs_attention", "poor", "critical", "not_assessed")
 
-# Road health penalties per active ticket priority point value.
+# Default road health penalties per active ticket priority point value.
 HEALTH_PENALTY = {
     TicketPriority.LOW: 4.0,
     TicketPriority.MEDIUM: 8.0,
@@ -156,6 +188,29 @@ SETTING_LIMITS: dict[str, tuple[float, float]] = {
     "hotspot_min_reporters": (1, 500),
     "hotspot_min_cluster_reporters": (1, 200),
     "road_segment_max_distance_m": (1, 500),
+    "evidence_max_distance_m": (1, 1000),
+    "reporter_feedback_window_hours": (1, 8760),
+    "photo_duplicate_similarity_threshold": (0.5, 1.0),
+    "photo_similarity_review_threshold": (0.5, 1.0),
+    "health_healthy_min": (0, 100),
+    "health_good_min": (0, 100),
+    "health_needs_attention_min": (0, 100),
+    "health_poor_min": (0, 100),
+    "health_penalty_low": (0, 100),
+    "health_penalty_medium": (0, 100),
+    "health_penalty_high": (0, 100),
+    "health_penalty_critical": (0, 100),
+    "health_severity_weight": (0, 100),
+    "health_reopened_penalty": (0, 100),
+    "health_repair_bonus_per_ticket": (0, 50),
+    "health_repair_bonus_max": (0, 100),
+    "health_inspection_recent_days": (1, 3650),
+    "health_inspection_stale_days": (1, 3650),
+    "health_inspection_recent_bonus": (0, 50),
+    "health_inspection_stale_penalty": (0, 50),
+    "health_evidence_coverage_target": (0, 1),
+    "health_missing_evidence_penalty": (0, 100),
+    "health_uninspected_cap": (0, 100),
 }
 
 DEFAULT_SAMPLE_TICKETS: list[dict[str, Any]] = [
@@ -215,6 +270,27 @@ def merge_settings(raw: dict | None) -> dict[str, Any]:
         raise ValidationError(
             "hotspot_min_cluster_reporters cannot exceed hotspot_min_reporters.",
             details=[{"field": "settings.hotspot_min_cluster_reporters", "message": "Must be <= hotspot_min_reporters."}],
+        )
+    if not (
+        settings["health_healthy_min"]
+        > settings["health_good_min"]
+        > settings["health_needs_attention_min"]
+        > settings["health_poor_min"]
+    ):
+        raise ValidationError(
+            "Road health boundaries must be ordered: healthy > good > needs_attention > poor.",
+            details=[{
+                "field": "settings.health_healthy_min",
+                "message": "Health grade boundaries must be strictly decreasing.",
+            }],
+        )
+    if settings["photo_similarity_review_threshold"] > settings["photo_duplicate_similarity_threshold"]:
+        raise ValidationError(
+            "photo_similarity_review_threshold cannot exceed photo_duplicate_similarity_threshold.",
+            details=[{
+                "field": "settings.photo_similarity_review_threshold",
+                "message": "Must be <= photo_duplicate_similarity_threshold.",
+            }],
         )
     return settings
 
@@ -360,6 +436,8 @@ def _validate_factor(raw, index: int) -> dict:
     parameters = validator.dict_field("parameters", default={})
     description = validator.string("description", max_len=255)
     validator.validate()
+    if factor_key == "priority_thresholds" and not parameters:
+        parameters = dict(_default_factor("priority_thresholds")["parameters"])
     _validate_factor_parameters(factor_key, parameters or {})
     return {
         "factor_key": factor_key,
@@ -1139,34 +1217,108 @@ def ticket_explanation(ticket: DamageTicket) -> dict:
 # --------------------------------------------------------------------------- road health
 
 
+def health_grade(score: float | None, settings: dict | None = None) -> str:
+    """Map a numeric health score to a configurable grade label."""
+    if score is None:
+        return "not_assessed"
+    resolved = settings or DEFAULT_SETTINGS
+    if score >= float(resolved["health_healthy_min"]):
+        return "healthy"
+    if score >= float(resolved["health_good_min"]):
+        return "good"
+    if score >= float(resolved["health_needs_attention_min"]):
+        return "needs_attention"
+    if score >= float(resolved["health_poor_min"]):
+        return "poor"
+    return "critical"
+
+
+def _health_has_verified_evidence(ticket: DamageTicket) -> bool:
+    return any(
+        not item.is_deleted and item.verification_status in VERIFIED_EVIDENCE_STATUSES
+        for item in (ticket.evidence or [])
+    )
+
+
 def calculate_road_health(segment: RoadSegment, *, config: ScoringConfiguration | None = None,
-                          save: bool = True) -> dict:
-    """Score C: condition of a whole road segment (0 = poor, 100 = healthy)."""
-    tickets = db.session.scalars(
-        select(DamageTicket).where(
+                          save: bool = True, trigger: str = "calculation") -> dict:
+    """Score C: condition of a whole road segment (0 = poor, 100 = healthy).
+
+    Transparent formula with configurable weights and grade boundaries:
+      score = 100 - active damage penalties - reopened penalties
+              - evidence coverage penalty - inspection penalty (if stale)
+              + verified repair bonus + inspection bonus (if recent)
+
+    A road with no tickets, no inspection and no evidence is `not_assessed` (no score).
+    A road without an inspection can never receive a perfect score (configurable cap).
+    """
+    settings = configuration_settings(config or ensure_default_configuration())
+    tickets = list(db.session.scalars(
+        select(DamageTicket)
+        .options(selectinload(DamageTicket.evidence))
+        .where(
             DamageTicket.road_segment_id == segment.id,
             DamageTicket.deleted_at.is_(None),
         )
-    ).all()
+    ).all())
     active = [ticket for ticket in tickets if ticket.status in ACTIVE_TICKET_STATUSES]
     repaired = [ticket for ticket in tickets if ticket.status in REPAIRED_TICKET_STATUSES]
+    considered = [ticket for ticket in tickets if ticket.status != TicketStatus.REJECTED]
     now = utcnow()
 
+    assessed = bool(tickets) or segment.last_inspection_at is not None
+
+    priority_penalty = {
+        TicketPriority.LOW: float(settings["health_penalty_low"]),
+        TicketPriority.MEDIUM: float(settings["health_penalty_medium"]),
+        TicketPriority.HIGH: float(settings["health_penalty_high"]),
+        TicketPriority.CRITICAL: float(settings["health_penalty_critical"]),
+    }
+    severity_weight = float(settings["health_severity_weight"])
+
     penalty = 0.0
+    severity_penalty = 0.0
     per_ticket: list[dict] = []
     for ticket in active:
-        value = HEALTH_PENALTY.get(ticket.priority, HEALTH_PENALTY[TicketPriority.MEDIUM])
-        penalty += value
-        per_ticket.append({"ticket_id": str(ticket.id), "priority": ticket.priority.value, "penalty": value})
+        base = priority_penalty.get(ticket.priority, priority_penalty[TicketPriority.MEDIUM])
+        severity_component = 0.0
+        if ticket.severity_score is not None:
+            severity_component = round(float(ticket.severity_score) / 100.0 * severity_weight, 2)
+        penalty += base + severity_component
+        severity_penalty += severity_component
+        per_ticket.append({
+            "ticket_id": str(ticket.id),
+            "priority": ticket.priority.value if ticket.priority else "medium",
+            "penalty": round(base + severity_component, 2),
+            "priority_penalty": round(base, 2),
+            "severity_penalty": round(severity_component, 2),
+            "severity_score": float(ticket.severity_score) if ticket.severity_score is not None else None,
+        })
+
+    reopen_penalty = 0.0
+    reopened_tickets = [ticket for ticket in considered if (ticket.reopen_count or 0) > 0]
+    if reopened_tickets:
+        reopen_penalty = sum(
+            min(int(ticket.reopen_count or 0), 3) * float(settings["health_reopened_penalty"])
+            for ticket in reopened_tickets
+        )
 
     recent_repairs = 0
     for ticket in repaired:
-        resolved = ticket.resolved_at
-        if resolved is not None and resolved.tzinfo is None:
-            resolved = resolved.replace(tzinfo=timezone.utc)
-        if resolved is None or (now - resolved).days <= 365:
+        finished = ticket.approved_at or ticket.resolved_at or ticket.closed_at
+        if finished is not None and finished.tzinfo is None:
+            finished = finished.replace(tzinfo=timezone.utc)
+        recent = finished is None or (now - finished).days <= 365
+        if not recent:
+            continue
+        # A repaired ticket counts as verified when it has passed evidence checks,
+        # or when it was resolved through the legacy status flow without evidence.
+        if _health_has_verified_evidence(ticket) or not (ticket.evidence or []):
             recent_repairs += 1
-    repair_bonus = min(10.0, recent_repairs * 2.0)
+    repair_bonus = min(
+        float(settings["health_repair_bonus_max"]),
+        recent_repairs * float(settings["health_repair_bonus_per_ticket"]),
+    )
 
     inspection_status = "unavailable"
     inspection_adjustment = 0.0
@@ -1176,46 +1328,101 @@ def calculate_road_health(segment: RoadSegment, *, config: ScoringConfiguration 
         if inspected.tzinfo is None:
             inspected = inspected.replace(tzinfo=timezone.utc)
         inspection_age_days = max((now - inspected).days, 0)
-        if inspection_age_days <= 180:
+        if inspection_age_days <= int(settings["health_inspection_recent_days"]):
             inspection_status = "recent"
-            inspection_adjustment = 5.0
-        elif inspection_age_days <= 365:
+            inspection_adjustment = float(settings["health_inspection_recent_bonus"])
+        elif inspection_age_days <= int(settings["health_inspection_stale_days"]):
             inspection_status = "aging"
+            inspection_adjustment = 0.0
         else:
             inspection_status = "stale"
-            inspection_adjustment = -5.0
+            inspection_adjustment = -float(settings["health_inspection_stale_penalty"])
     else:
         inspection_adjustment = 0.0
 
-    condition = max(0.0, min(100.0, 100.0 - penalty + repair_bonus + inspection_adjustment))
-    condition = round(condition, 2)
+    # Evidence coverage: share of non-rejected tickets with verified after-repair evidence.
+    total_considered = len(considered)
+    covered = sum(1 for ticket in considered if _health_has_verified_evidence(ticket))
+    evidence_coverage = round(covered / total_considered, 4) if total_considered else 1.0
+    target = float(settings["health_evidence_coverage_target"])
+    coverage_gap = max(0.0, target - evidence_coverage) / target if target > 0 else 0.0
+    evidence_penalty = round(coverage_gap * float(settings["health_missing_evidence_penalty"]), 2)
+
+    raw_score = 100.0 - penalty - reopen_penalty - evidence_penalty + repair_bonus + inspection_adjustment
+    capped_by_inspection = False
+    if not assessed:
+        condition = None
+    else:
+        condition = max(0.0, min(100.0, raw_score))
+        if segment.last_inspection_at is None:
+            cap = float(settings["health_uninspected_cap"])
+            if condition > cap:
+                condition = cap
+                capped_by_inspection = True
+        condition = round(condition, 2)
+    grade = health_grade(condition, settings)
 
     result = {
         "road_segment_id": str(segment.id),
         "condition_score": condition,
+        "health_grade": grade,
+        "assessed": assessed,
         "active_ticket_count": len(active),
         "repaired_ticket_count": len(repaired),
         "recent_verified_repairs": recent_repairs,
+        "reopened_ticket_count": len(reopened_tickets),
+        "evidence_coverage": evidence_coverage,
+        "grade_boundaries": {
+            "healthy": float(settings["health_healthy_min"]),
+            "good": float(settings["health_good_min"]),
+            "needs_attention": float(settings["health_needs_attention_min"]),
+            "poor": float(settings["health_poor_min"]),
+        },
+        "formula": (
+            "100 - active_damage_penalty - reopened_penalty - evidence_penalty "
+            "+ verified_repair_bonus + inspection_adjustment"
+        ),
         "factors": {
             "base_health": 100.0,
             "active_damage_penalty": round(penalty, 2),
+            "severity_penalty": round(severity_penalty, 2),
             "active_ticket_breakdown": per_ticket,
+            "reopened_penalty": round(reopen_penalty, 2),
+            "reopened_ticket_count": len(reopened_tickets),
+            "evidence_coverage": evidence_coverage,
+            "evidence_coverage_target": target,
+            "evidence_penalty": evidence_penalty,
             "verified_repair_bonus": round(repair_bonus, 2),
             "inspection_status": inspection_status,
             "inspection_age_days": inspection_age_days,
             "inspection_adjustment": inspection_adjustment,
+            "uninspected_cap_applied": capped_by_inspection,
         },
         "notes": [
-            "Active damage lowers segment health by ticket priority.",
+            "Active damage lowers segment health by ticket priority and damage severity.",
+            "Reopened tickets add a penalty for each reopen (capped at three).",
             "Verified repairs in the last year add a capped bonus.",
+            "Missing verified evidence lowers the score through evidence coverage.",
             "Inspection recency is explicit; missing inspection data is never fabricated.",
+            "A road with no tickets and no inspection is not assessed, and an uninspected road cannot score above the configured cap.",
         ],
         "calculated_at": iso(now),
     }
     if save:
-        segment.condition_score = Decimal(str(condition))
+        segment.condition_score = Decimal(str(condition)) if condition is not None else None
         segment.active_ticket_count = len(active)
         segment.last_condition_calculated_at = now
+        db.session.add(
+            RoadHealthSnapshot(
+                road_segment_id=segment.id,
+                condition_score=segment.condition_score,
+                health_grade=grade,
+                active_ticket_count=len(active),
+                factors=result["factors"],
+                trigger=trigger,
+                calculated_at=now,
+            )
+        )
     return result
 
 

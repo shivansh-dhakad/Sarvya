@@ -33,6 +33,13 @@ def get_road_segment(segment_id):
     return success_response(road_segment_service.serialize_road_segment(segment))
 
 
+@bp.get("/<uuid:segment_id>/history")
+@authenticate
+@require_roles_or_permission("jurisdictions.manage", "authority")
+def get_road_segment_history(segment_id):
+    return success_response(road_segment_service.get_road_history(g.current_user, segment_id))
+
+
 @bp.post("/<uuid:segment_id>/recalculate-health")
 @authenticate
 @require_roles_or_permission("jurisdictions.manage", "authority")

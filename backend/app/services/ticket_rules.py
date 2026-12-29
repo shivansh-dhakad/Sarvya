@@ -10,6 +10,9 @@ ACTIVE_TICKET_STATUSES = (
     TicketStatus.TRIAGED,
     TicketStatus.ASSIGNED,
     TicketStatus.IN_PROGRESS,
+    TicketStatus.REPAIR_SUBMITTED,
+    TicketStatus.UNDER_VERIFICATION,
+    TicketStatus.REOPENED,
 )
 OVERDUE_AFTER_DAYS = 7
 

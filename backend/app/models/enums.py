@@ -48,6 +48,12 @@ class TicketStatus(str, enum.Enum):
     TRIAGED = "triaged"
     ASSIGNED = "assigned"
     IN_PROGRESS = "in_progress"
+    # Repair verification workflow states.
+    REPAIR_SUBMITTED = "repair_submitted"
+    UNDER_VERIFICATION = "under_verification"
+    APPROVED = "approved"
+    REOPENED = "reopened"
+    # Legacy states kept for backward compatibility.
     RESOLVED = "resolved"
     CLOSED = "closed"
     REJECTED = "rejected"
@@ -137,10 +143,33 @@ TICKET_STATUS_TRANSITIONS: dict[TicketStatus, tuple[TicketStatus, ...]] = {
     TicketStatus.OPEN: (TicketStatus.TRIAGED, TicketStatus.REJECTED),
     TicketStatus.TRIAGED: (TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS, TicketStatus.REJECTED),
     TicketStatus.ASSIGNED: (TicketStatus.IN_PROGRESS, TicketStatus.TRIAGED),
-    TicketStatus.IN_PROGRESS: (TicketStatus.RESOLVED, TicketStatus.ASSIGNED),
-    TicketStatus.RESOLVED: (TicketStatus.CLOSED, TicketStatus.IN_PROGRESS),
-    TicketStatus.CLOSED: (),
-    TicketStatus.REJECTED: (),
+    TicketStatus.IN_PROGRESS: (
+        TicketStatus.REPAIR_SUBMITTED,
+        TicketStatus.RESOLVED,
+        TicketStatus.ASSIGNED,
+    ),
+    TicketStatus.REPAIR_SUBMITTED: (
+        TicketStatus.UNDER_VERIFICATION,
+        TicketStatus.REPAIR_SUBMITTED,
+        TicketStatus.IN_PROGRESS,
+        TicketStatus.REJECTED,
+    ),
+    TicketStatus.UNDER_VERIFICATION: (
+        TicketStatus.APPROVED,
+        TicketStatus.REPAIR_SUBMITTED,
+        TicketStatus.IN_PROGRESS,
+        TicketStatus.REJECTED,
+    ),
+    TicketStatus.APPROVED: (TicketStatus.CLOSED, TicketStatus.REOPENED),
+    TicketStatus.REOPENED: (TicketStatus.IN_PROGRESS, TicketStatus.ASSIGNED, TicketStatus.REPAIR_SUBMITTED),
+    TicketStatus.RESOLVED: (
+        TicketStatus.CLOSED,
+        TicketStatus.IN_PROGRESS,
+        TicketStatus.REOPENED,
+        TicketStatus.REPAIR_SUBMITTED,
+    ),
+    TicketStatus.CLOSED: (TicketStatus.REOPENED,),
+    TicketStatus.REJECTED: (TicketStatus.REOPENED,),
 }
 
 
