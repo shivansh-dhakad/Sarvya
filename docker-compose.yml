@@ -1,0 +1,121 @@
+# Production-like self-hosted stack: PostgreSQL + PostGIS, Redis, API, migrations and inference worker.
+# Copy to your deployment environment and provide secrets with `export` or an `.env` file next to this file.
+# Model weights are not baked into the image: mount them at /app/models (see README "Model setup").
+name: sarvya
+
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-production}
+  SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY to a random value of at least 32 characters}
+  DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-sarvya}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-sarvya}
+  REDIS_URL: redis://redis:6379/0
+  QUEUE_BACKEND: rq
+  RATE_LIMIT_BACKEND: redis
+  RATE_LIMIT_KEY_PREFIX: ${RATE_LIMIT_KEY_PREFIX:-pavexa:rate-limit}
+  RQ_QUEUE_NAME: ${RQ_QUEUE_NAME:-pavexa-inference}
+  CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS to your frontend origin}
+  SUPABASE_URL: ${SUPABASE_URL:-}
+  SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+  SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+  SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+  SUPABASE_STORAGE_BUCKET: ${SUPABASE_STORAGE_BUCKET:-report-images}
+  AUTH_PROVIDER: ${AUTH_PROVIDER:-supabase}
+  INFERENCE_DEVICE: ${INFERENCE_DEVICE:-auto}
+  INFERENCE_MAIN_WEIGHTS: /app/models/yolo26s(1024).pt
+  INFERENCE_SECONDARY_WEIGHTS: /app/models/yolo26s(640).pt
+  LOG_FORMAT: json
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sarvya}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-sarvya}
+    volumes:
+      - postgis_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sarvya} -d ${POSTGRES_DB:-sarvya}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment: *backend-env
+    command: ["sh", "-c", "flask --app app db upgrade && flask --app app seed"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment: *backend-env
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./backend/models:/app/models:ro
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment: *backend-env
+    command: ["flask", "--app", "app", "inference-worker"]
+    volumes:
+      - ./backend/models:/app/models:ro
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # CPU inference loads both YOLO models once per worker. Raise memory if the host needs more.
+    deploy:
+      resources:
+        limits:
+          memory: ${WORKER_MEMORY_LIMIT:-4g}
+
+volumes:
+  postgis_data:
+  redis_data:
+  uploads_data:

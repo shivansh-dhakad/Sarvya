@@ -1,0 +1,117 @@
+# Render Blueprint for the Sarvya API and dedicated inference worker.
+# Fill the values marked sync: false in the Render dashboard after the first deploy.
+# IMPORTANT: model weights are excluded from git. Render builds do not include them.
+# Attach a persistent disk or fetch the two .pt files into backend/models from secure
+# storage before the worker can start. See README "Model setup" and docs/DEPLOYMENT.md.
+services:
+  - type: web
+    name: sarvya-api
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt gunicorn==23.0.0
+    startCommand: flask --app app db upgrade && flask --app app seed && gunicorn "run:app" --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: QUEUE_BACKEND
+        value: rq
+      - key: RATE_LIMIT_BACKEND
+        value: redis
+      - key: RQ_QUEUE_NAME
+        value: pavexa-inference
+      - key: AUTH_PROVIDER
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: report-images
+      - key: CORS_ORIGINS
+        sync: false
+      - key: LOG_FORMAT
+        value: json
+      - key: LOG_LEVEL
+        value: INFO
+      - key: INFERENCE_MAIN_WEIGHTS
+        value: models/yolo26s(1024).pt
+      - key: INFERENCE_SECONDARY_WEIGHTS
+        value: models/yolo26s(640).pt
+
+  - type: worker
+    name: sarvya-inference-worker
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: flask --app app inference-worker
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: SECRET_KEY
+      - key: DATABASE_URL
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: DATABASE_URL
+      - key: REDIS_URL
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: REDIS_URL
+      - key: QUEUE_BACKEND
+        value: rq
+      - key: RATE_LIMIT_BACKEND
+        value: redis
+      - key: RQ_QUEUE_NAME
+        value: pavexa-inference
+      - key: AUTH_PROVIDER
+        value: supabase
+      - key: SUPABASE_URL
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: SUPABASE_URL
+      - key: SUPABASE_PUBLISHABLE_KEY
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: SUPABASE_PUBLISHABLE_KEY
+      - key: SUPABASE_SECRET_KEY
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: SUPABASE_SECRET_KEY
+      - key: SUPABASE_JWT_SECRET
+        fromService:
+          type: web
+          name: sarvya-api
+          envVarKey: SUPABASE_JWT_SECRET
+      - key: SUPABASE_STORAGE_BUCKET
+        value: report-images
+      - key: INFERENCE_MAIN_WEIGHTS
+        value: models/yolo26s(1024).pt
+      - key: INFERENCE_SECONDARY_WEIGHTS
+        value: models/yolo26s(640).pt
+      - key: INFERENCE_WARMUP_ENABLED
+        value: "true"
+      - key: WORKER_HEARTBEAT_SECONDS
+        value: "15"
+      - key: WORKER_STALE_AFTER_SECONDS
+        value: "60"
