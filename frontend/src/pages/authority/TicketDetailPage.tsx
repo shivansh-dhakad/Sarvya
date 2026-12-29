@@ -6,6 +6,7 @@ import {
 } from "../../components/DomainBadges";
 import { PredictionDetails } from "../../components/authority/PredictionDetails";
 import { Alert } from "../../components/ui/Alert";
+import { Badge } from "../../components/ui/Badge";
 import { InlineLoader } from "../../components/ui/Spinner";
 import { useApi } from "../../hooks/useApi";
 import { useToast } from "../../hooks/useToast";
@@ -20,6 +21,8 @@ import {
   SEVERITY_LABELS,
   TICKET_STATUS_LABELS,
   TICKET_STATUS_TRANSITIONS,
+  VERIFICATION_STATUS_LABELS,
+  VERIFICATION_STATUS_TONES,
 } from "../../utils/constants";
 import { formatCoords, formatDateTime, formatDuration, labelize } from "../../utils/format";
 import type {
@@ -27,10 +30,12 @@ import type {
   DamageType,
   EvidenceType,
   RepairTeam,
+  RepairEvidence,
   SeverityLevel,
   TicketPriority,
   TicketStatus,
   UserSummary,
+  VerificationStatus,
 } from "../../types";
 
 function auditSummary(entry: AuditLogEntry): string {
@@ -104,6 +109,19 @@ export function TicketDetailPage() {
   const [evidenceNote, setEvidenceNote] = useState("");
   const evidenceInputRef = useRef<HTMLInputElement | null>(null);
 
+  // After-repair evidence and verification workflow.
+  const [afterFile, setAfterFile] = useState<File | null>(null);
+  const [afterLat, setAfterLat] = useState("");
+  const [afterLng, setAfterLng] = useState("");
+  const [afterAccuracy, setAfterAccuracy] = useState("");
+  const [afterNote, setAfterNote] = useState("");
+  const [afterBusy, setAfterBusy] = useState(false);
+  const [geoBusy, setGeoBusy] = useState(false);
+  const [decisionReason, setDecisionReason] = useState("");
+  const [timeoutChoice, setTimeoutChoice] = useState<"approve" | "reject" | "close">("close");
+  const [reopenReason, setReopenReason] = useState("");
+  const afterInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (!ticket) return;
     setEditTitle(ticket.title);
@@ -126,7 +144,10 @@ export function TicketDetailPage() {
   }, [ticketId, reload]);
 
   const allowedTransitions = useMemo<TicketStatus[]>(
-    () => (ticket ? TICKET_STATUS_TRANSITIONS[ticket.status] : []),
+    () =>
+      (ticket ? TICKET_STATUS_TRANSITIONS[ticket.status] : []).filter(
+        (status) => !["repair_submitted", "under_verification", "approved"].includes(status),
+      ),
     [ticket],
   );
 
@@ -195,6 +216,18 @@ export function TicketDetailPage() {
   const explanation = ticket.priority_explanation ?? null;
   const sortedReports = [...ticket.reports].sort((a, b) => Number(b.is_primary) - Number(a.is_primary));
   const primaryGpsAccuracy = ticket.reports.find((report) => report.is_primary)?.gps_accuracy_m;
+  const afterEvidence = [...ticket.evidence]
+    .filter((item) => item.evidence_type === "completion" && (item.verification_status || item.location_verified !== undefined || item.gps_accuracy_m != null))
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  const latestAfter: RepairEvidence | undefined = afterEvidence[0];
+  const canUploadAfter = ["open", "triaged", "assigned", "in_progress", "reopened"].includes(ticket.status);
+  const canStartVerification = ticket.status === "repair_submitted";
+  const canDecide = ticket.status === "under_verification";
+  const canClose = ticket.status === "approved" || ticket.status === "resolved";
+  const canReopen = ticket.status === "closed" || ticket.status === "rejected" || ticket.status === "resolved";
+  const reporterFeedback = ticket.feedback ?? [];
+  const latestYolo = (latestAfter?.yolo_result ?? null) as Record<string, unknown> | null;
+  const latestChecks = latestAfter?.verification_checks?.checks ?? [];
 
   const run = async (key: string, action: () => Promise<unknown>, onDone?: () => void) => {
     setBusy(key);
@@ -212,11 +245,106 @@ export function TicketDetailPage() {
   const handleStatusChange = (event: FormEvent) => {
     event.preventDefault();
     if (!nextStatus) return;
+    if (nextStatus === "reopened") {
+      if (statusReason.trim().length < 3) {
+        toastError("Write a short reason to reopen this ticket.");
+        return;
+      }
+      void run("status", async () => {
+        await ticketsService.reopenTicket(ticket.id, statusReason.trim());
+        success("Ticket reopened.");
+        setStatusReason("");
+      });
+      return;
+    }
+    if (nextStatus === "under_verification" || nextStatus === "approved" || nextStatus === "closed" || nextStatus === "repair_submitted") {
+      toastError("Use the repair verification actions below for this step.");
+      return;
+    }
     void run("status", async () => {
       await ticketsService.changeStatus(ticket.id, nextStatus, statusReason.trim() || undefined);
       success(`Ticket moved to ${TICKET_STATUS_LABELS[nextStatus as TicketStatus]}.`);
       setStatusReason("");
     });
+  };
+
+  const captureAfterGps = () => {
+    if (!navigator.geolocation) {
+      toastError("GPS is not available in this browser. Enter coordinates manually.");
+      return;
+    }
+    setGeoBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setAfterLat(position.coords.latitude.toFixed(6));
+        setAfterLng(position.coords.longitude.toFixed(6));
+        setAfterAccuracy(position.coords.accuracy ? position.coords.accuracy.toFixed(1) : "");
+        setGeoBusy(false);
+      },
+      (geoError) => {
+        setGeoBusy(false);
+        toastError(geoError.message || "Could not read GPS location. Enter coordinates manually.");
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    );
+  };
+
+  const submitAfterEvidence = async () => {
+    if (!afterFile) {
+      toastError("Choose an after-repair photo first.");
+      return;
+    }
+    const lat = Number(afterLat);
+    const lng = Number(afterLng);
+    const accuracy = Number(afterAccuracy);
+    if (!afterLat || !afterLng || Number.isNaN(lat) || Number.isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      toastError("Enter or capture valid GPS coordinates for the after photo.");
+      return;
+    }
+    if (!afterAccuracy || Number.isNaN(accuracy) || accuracy < 0) {
+      toastError("GPS accuracy in metres is required for after-repair evidence.");
+      return;
+    }
+    setAfterBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", afterFile);
+      form.append("latitude", String(lat));
+      form.append("longitude", String(lng));
+      form.append("gps_accuracy_m", String(accuracy));
+      form.append("captured_at", new Date().toISOString());
+      if (afterNote.trim()) form.append("note", afterNote.trim());
+      const result = await ticketsService.uploadAfterEvidence(ticket.id, form);
+      const status = result.verification_status ?? "pending";
+      if (status === "passed") {
+        success("After-repair photo uploaded. Automatic checks passed; authority approval is still required.");
+      } else if (status === "failed") {
+        toastError(result.review_reason || "Automatic checks failed. Review the findings and return the ticket or request another photo.");
+      } else {
+        toastError(result.review_reason || "Evidence needs manual review. Check the verification findings before deciding.");
+      }
+      setAfterFile(null);
+      setAfterNote("");
+      if (afterInputRef.current) afterInputRef.current.value = "";
+      reload();
+    } catch (err) {
+      toastError(getApiErrorMessage(err));
+    } finally {
+      setAfterBusy(false);
+    }
+  };
+
+  const runVerificationAction = async (key: string, action: () => Promise<unknown>, onDone: () => void) => {
+    setBusy(key);
+    try {
+      await action();
+      onDone();
+      reload();
+    } catch (err) {
+      toastError(getApiErrorMessage(err));
+    } finally {
+      setBusy(null);
+    }
   };
 
   const handleEdit = (event: FormEvent) => {
@@ -785,6 +913,336 @@ export function TicketDetailPage() {
                   {busy === "status" ? "Updating…" : "Update status"}
                 </button>
               </form>
+            )}
+          </section>
+
+          {/* Repair Verification Workflow */}
+          <section className="flex flex-col gap-gutter-sm rounded-lg border border-light-primary/40 bg-light-surface-container-lowest p-gutter-md shadow-sm">
+            <div>
+              <h2 className="font-headline text-title-md text-light-on-surface">Repair evidence &amp; verification</h2>
+              <p className="font-label text-label-sm text-light-on-surface-variant">
+                Upload GPS-tagged after photos, review automatic checks and record the authority decision.
+              </p>
+            </div>
+
+            {canUploadAfter && (
+              <div className="flex flex-col gap-2.5 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                <p className="font-label text-label-sm font-semibold text-light-on-surface">Upload after-repair evidence</p>
+                <input
+                  ref={afterInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(event) => setAfterFile(event.target.files?.[0] ?? null)}
+                  className="w-full font-label text-label-sm text-light-on-surface"
+                />
+                <button
+                  type="button"
+                  onClick={captureAfterGps}
+                  disabled={geoBusy}
+                  className="self-start rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1 font-label text-label-sm text-light-on-surface hover:bg-light-surface-container disabled:opacity-60"
+                >
+                  {geoBusy ? "Reading GPS…" : "Capture current GPS location"}
+                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="Latitude"
+                    value={afterLat}
+                    onChange={(event) => setAfterLat(event.target.value)}
+                    className={fieldClass}
+                  />
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="Longitude"
+                    value={afterLng}
+                    onChange={(event) => setAfterLng(event.target.value)}
+                    className={fieldClass}
+                  />
+                </div>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder="GPS accuracy in metres"
+                  value={afterAccuracy}
+                  onChange={(event) => setAfterAccuracy(event.target.value)}
+                  className={fieldClass}
+                />
+                <input
+                  type="text"
+                  placeholder="Note (optional)"
+                  value={afterNote}
+                  onChange={(event) => setAfterNote(event.target.value)}
+                  maxLength={1000}
+                  className={fieldClass}
+                />
+                <button
+                  type="button"
+                  disabled={afterBusy}
+                  onClick={() => void submitAfterEvidence()}
+                  className="w-full rounded-full bg-light-primary px-4 py-2 font-label text-label-sm text-light-on-primary disabled:opacity-60"
+                >
+                  {afterBusy ? "Uploading and checking…" : "Submit after-repair photo"}
+                </button>
+              </div>
+            )}
+
+            {!latestAfter ? (
+              <p className="font-label text-label-sm text-light-on-surface-variant">
+                No GPS-tagged after-repair evidence has been submitted yet.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-label text-label-sm font-semibold text-light-on-surface">Latest after-repair evidence</p>
+                  <Badge tone={VERIFICATION_STATUS_TONES[(latestAfter.verification_status ?? "pending") as VerificationStatus]}>
+                    {VERIFICATION_STATUS_LABELS[(latestAfter.verification_status ?? "pending") as VerificationStatus]}
+                  </Badge>
+                </div>
+                {latestAfter.url && (
+                  <a href={resolveMediaUrl(latestAfter.url)} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-md border border-light-outline-variant">
+                    <img src={resolveMediaUrl(latestAfter.url)} alt="After-repair evidence" className="h-36 w-full object-cover" />
+                  </a>
+                )}
+                <dl className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[11px] text-light-on-surface-variant">
+                  <div><dt className="inline">Uploaded by: </dt><dd className="inline text-light-on-surface">{latestAfter.uploader?.full_name ?? "Authority"}</dd></div>
+                  <div><dt className="inline">Captured: </dt><dd className="inline text-light-on-surface">{formatDateTime(latestAfter.captured_at ?? latestAfter.created_at)}</dd></div>
+                  <div><dt className="inline">Location: </dt><dd className="inline text-light-on-surface">{latestAfter.location_verified ? "Verified" : "Not verified"}{latestAfter.location_distance_m != null ? ` (${latestAfter.location_distance_m.toFixed(1)} m)` : ""}</dd></div>
+                  <div><dt className="inline">GPS accuracy: </dt><dd className="inline text-light-on-surface">{latestAfter.gps_accuracy_m != null ? `±${latestAfter.gps_accuracy_m} m` : "—"}</dd></div>
+                  <div><dt className="inline">Similarity: </dt><dd className="inline text-light-on-surface">{latestAfter.similarity_score != null ? `${Math.round(latestAfter.similarity_score * 100)}%` : "—"}</dd></div>
+                  <div><dt className="inline">Duplicate: </dt><dd className="inline text-light-on-surface">{latestAfter.duplicate_detected ? "Flagged" : "No"}</dd></div>
+                </dl>
+                {latestAfter.review_reason && (
+                  <p className="rounded bg-warning-container px-2 py-1.5 font-label text-label-sm text-on-warning-container">
+                    {latestAfter.review_reason}
+                  </p>
+                )}
+                {latestChecks.length > 0 && (
+                  <ul className="flex flex-col gap-1">
+                    {latestChecks.map((check) => (
+                      <li key={check.code} className="flex items-start gap-2 rounded bg-light-surface-container-lowest px-2 py-1.5 text-xs">
+                        <span className={`mt-0.5 font-mono ${check.passed ? "text-emerald-700" : "text-red-700"}`}>
+                          {check.passed ? "PASS" : "FAIL"}
+                        </span>
+                        <div>
+                          <p className="font-semibold text-light-on-surface">{check.label ?? check.code.replace(/_/g, " ")}</p>
+                          {check.message && <p className="text-light-on-surface-variant">{check.message}</p>}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {latestYolo && (
+                  <p className="font-mono text-[11px] text-light-on-surface-variant">
+                    YOLO re-analysis: {String(latestYolo.decision ?? latestYolo.status ?? "unknown")}
+                    {latestYolo.detected_damage === true ? " · remaining damage detected" : ""}
+                    {latestYolo.requires_manual_review === true ? " · manual review required" : ""}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {reporterFeedback.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <p className="font-label text-label-sm font-semibold text-light-on-surface">Reporter feedback</p>
+                {reporterFeedback.map((item) => (
+                  <div key={item.id} className="rounded-md bg-light-surface-container-low px-2.5 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold capitalize text-light-on-surface">
+                        {item.feedback_type.replace(/_/g, " ")} · {item.user_name ?? "Reporter"}
+                      </span>
+                      <span className="font-mono text-[10px] text-light-on-surface-variant">{formatDateTime(item.created_at)}</span>
+                    </div>
+                    {item.comment && <p className="mt-0.5 text-light-on-surface-variant">{item.comment}</p>}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(canStartVerification || canDecide || canClose || canReopen || ticket.status === "repair_submitted" || ticket.status === "under_verification" || ticket.status === "approved") && (
+              <div className="flex flex-col gap-2.5 border-t border-light-outline-variant pt-2.5">
+                <label htmlFor="verification-reason" className="font-label text-label-sm text-light-on-surface">
+                  Decision / verification reason *
+                </label>
+                <textarea
+                  id="verification-reason"
+                  rows={2}
+                  value={decisionReason}
+                  onChange={(event) => setDecisionReason(event.target.value)}
+                  placeholder="Example: GPS matches the report, duplicate check clean, no remaining damage detected."
+                  maxLength={1000}
+                  className={fieldClass}
+                />
+                <div className="flex flex-wrap gap-2">
+                  {canStartVerification && (
+                    <button
+                      type="button"
+                      disabled={busy === "start-verification"}
+                      onClick={() =>
+                        void runVerificationAction(
+                          "start-verification",
+                          () => ticketsService.startVerification(ticket.id, decisionReason.trim() || "Verification started by authority"),
+                          () => {
+                            success("Ticket moved to under verification.");
+                            setDecisionReason("");
+                          },
+                        )
+                      }
+                      className="rounded-full bg-light-primary px-3.5 py-1.5 font-label text-label-sm text-light-on-primary disabled:opacity-60"
+                    >
+                      {busy === "start-verification" ? "Starting…" : "Start verification"}
+                    </button>
+                  )}
+                  {canDecide && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy === "approve"}
+                        onClick={() => {
+                          if (decisionReason.trim().length < 3) {
+                            toastError("Write a short reason for approval.");
+                            return;
+                          }
+                          void runVerificationAction(
+                            "approve",
+                            () => ticketsService.verificationDecision(ticket.id, "approve", decisionReason.trim()),
+                            () => {
+                              success("Repair approved. The ticket can now be closed.");
+                              setDecisionReason("");
+                            },
+                          );
+                        }}
+                        className="rounded-full bg-success-container px-3.5 py-1.5 font-label text-label-sm text-on-success-container disabled:opacity-60"
+                      >
+                        {busy === "approve" ? "Approving…" : "Approve repair"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy === "reject"}
+                        onClick={() => {
+                          if (decisionReason.trim().length < 3) {
+                            toastError("Write a short reason for rejection.");
+                            return;
+                          }
+                          void runVerificationAction(
+                            "reject",
+                            () => ticketsService.verificationDecision(ticket.id, "reject", decisionReason.trim()),
+                            () => {
+                              success("Repair rejected. Ticket returned to in progress.");
+                              setDecisionReason("");
+                            },
+                          );
+                        }}
+                        className="rounded-full bg-light-error px-3.5 py-1.5 font-label text-label-sm text-light-on-error disabled:opacity-60"
+                      >
+                        {busy === "reject" ? "Rejecting…" : "Reject repair"}
+                      </button>
+                    </>
+                  )}
+                  {canClose && (
+                    <button
+                      type="button"
+                      disabled={busy === "close"}
+                      onClick={() => {
+                        if (decisionReason.trim().length < 3) {
+                          toastError("Write a short reason for final closure.");
+                          return;
+                        }
+                        void runVerificationAction(
+                          "close",
+                          () => ticketsService.closeTicket(ticket.id, decisionReason.trim()),
+                          () => {
+                            success("Ticket closed after verified repair.");
+                            setDecisionReason("");
+                          },
+                        );
+                      }}
+                      className="rounded-full bg-light-primary px-3.5 py-1.5 font-label text-label-sm text-light-on-primary disabled:opacity-60"
+                    >
+                      {busy === "close" ? "Closing…" : "Close ticket"}
+                    </button>
+                  )}
+                </div>
+
+                {(ticket.status === "repair_submitted" || ticket.status === "under_verification" || ticket.status === "approved") && (
+                  <details className="rounded-md border border-light-outline-variant bg-light-surface-container-low px-2.5 py-2">
+                    <summary className="cursor-pointer font-label text-label-sm text-light-on-surface">
+                      Reporter did not respond — timeout decision
+                    </summary>
+                    <div className="mt-2 flex flex-col gap-2">
+                      <select value={timeoutChoice} onChange={(event) => setTimeoutChoice(event.target.value as "approve" | "reject" | "close")} className={fieldClass}>
+                        <option value="close">Approve and close</option>
+                        <option value="approve">Approve only</option>
+                        <option value="reject">Reject repair</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy === "timeout"}
+                        onClick={() => {
+                          if (decisionReason.trim().length < 3) {
+                            toastError("Write a documented reason for the timeout decision.");
+                            return;
+                          }
+                          void runVerificationAction(
+                            "timeout",
+                            () => ticketsService.timeoutDecision(ticket.id, timeoutChoice, decisionReason.trim()),
+                            () => {
+                              success("Documented reviewer decision recorded.");
+                              setDecisionReason("");
+                            },
+                          );
+                        }}
+                        className="self-start rounded-full border border-light-outline-variant bg-light-surface-container-lowest px-3 py-1 font-label text-label-sm text-light-on-surface disabled:opacity-60"
+                      >
+                        {busy === "timeout" ? "Recording…" : "Record timeout decision"}
+                      </button>
+                      <p className="font-mono text-[10px] text-light-on-surface-variant">
+                        Allowed only after the configured reporter feedback window ends.
+                      </p>
+                    </div>
+                  </details>
+                )}
+
+                {canReopen && (
+                  <div className="flex flex-col gap-1.5 rounded-md border border-light-error/40 bg-light-surface-container-low px-2.5 py-2">
+                    <label htmlFor="reopen-reason" className="font-label text-label-sm text-light-on-surface">
+                      Reopen ticket (unresolved damage found) *
+                    </label>
+                    <input
+                      id="reopen-reason"
+                      type="text"
+                      value={reopenReason}
+                      onChange={(event) => setReopenReason(event.target.value)}
+                      placeholder="Example: Pothole reappeared after rain."
+                      maxLength={500}
+                      className={fieldClass}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy === "reopen"}
+                      onClick={() => {
+                        if (reopenReason.trim().length < 3) {
+                          toastError("Write a short reason to reopen this ticket.");
+                          return;
+                        }
+                        void runVerificationAction(
+                          "reopen",
+                          () => ticketsService.reopenTicket(ticket.id, reopenReason.trim()),
+                          () => {
+                            success("Ticket reopened for further repair.");
+                            setReopenReason("");
+                          },
+                        );
+                      }}
+                      className="self-start rounded-full bg-light-error px-3 py-1 font-label text-label-sm text-light-on-error disabled:opacity-60"
+                    >
+                      {busy === "reopen" ? "Reopening…" : "Reopen ticket"}
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
           </section>
 

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   BellIcon,
+  ClipboardIcon,
+  HistoryIcon,
   HomeIcon,
   InboxIcon,
   MapIcon,
@@ -44,6 +46,8 @@ export function AuthorityLayout() {
     { to: "/authority/tickets", label: "Priority queue", icon: TicketIcon },
     { to: "/authority/map", label: "GIS map", icon: MapIcon },
     { to: "/authority/investigations", label: "Investigations", icon: SearchIcon },
+    { to: "/authority/road-health", label: "Road health", icon: HistoryIcon },
+    { to: "/authority/analytics", label: "Repair analytics", icon: ClipboardIcon },
     { to: "/authority/teams", label: "Repair teams", icon: UsersIcon },
     { to: "/authority/reports", label: "Citizen reports", icon: InboxIcon },
     { to: "/authority/notifications", label: "Notifications", icon: BellIcon, badge: unread },

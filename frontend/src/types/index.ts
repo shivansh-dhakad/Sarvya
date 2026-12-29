@@ -15,9 +15,15 @@ export type TicketStatus =
   | "triaged"
   | "assigned"
   | "in_progress"
+  | "repair_submitted"
+  | "under_verification"
+  | "approved"
+  | "reopened"
   | "resolved"
   | "closed"
   | "rejected";
+export type HealthGrade = "healthy" | "good" | "needs_attention" | "poor" | "critical" | "not_assessed";
+export type VerificationStatus = "pending" | "passed" | "failed" | "needs_review";
 export type TicketPriority = "low" | "medium" | "high" | "critical";
 export type AssignmentStatus = "assigned" | "accepted" | "completed" | "cancelled";
 export type EvidenceType = "completion" | "verification" | "inspection";
@@ -99,10 +105,13 @@ export interface RoadSegmentHealthFactorBreakdown {
 
 export interface RoadSegmentHealth {
   road_segment_id: string;
-  condition_score: number;
+  condition_score: number | null;
+  health_grade: HealthGrade;
+  grade_boundaries?: Record<string, number>;
   active_ticket_count: number;
   repaired_ticket_count: number;
   recent_verified_repairs: number;
+  formula?: string;
   factors: {
     base_health: number;
     active_damage_penalty: number;
@@ -111,6 +120,11 @@ export interface RoadSegmentHealth {
     inspection_status: "recent" | "aging" | "stale" | "unavailable" | string;
     inspection_age_days: number | null;
     inspection_adjustment: number;
+    reopened_penalty?: number;
+    evidence_penalty?: number;
+    evidence_coverage?: number;
+    uninspected_cap_applied?: boolean;
+    raw_score?: number;
   };
   notes: string[];
   calculated_at: string;
@@ -121,6 +135,7 @@ export interface RoadSegment extends RoadSegmentSummary {
   geometry: unknown;
   length_m: number | null;
   condition_score: number | null;
+  health_grade?: HealthGrade;
   active_ticket_count: number;
   last_inspection_at: string | null;
   last_condition_calculated_at: string | null;
@@ -135,6 +150,11 @@ export interface RoadSegment extends RoadSegmentSummary {
     status: TicketStatus;
     priority: TicketPriority | null;
     resolved_at: string | null;
+    approved_at?: string | null;
+    closed_at?: string | null;
+    repaired_at?: string | null;
+    reopen_count?: number;
+    after_evidence?: { id: string; url: string | null; captured_at: string | null; verification_status: string }[];
   }[];
   is_active: boolean;
   jurisdiction: JurisdictionSummary | null;
@@ -381,6 +401,13 @@ export interface TicketSummary {
   location: GeoPoint | null;
   sla_due_at: string | null;
   resolved_at: string | null;
+  repair_submitted_at?: string | null;
+  verification_started_at?: string | null;
+  approved_at?: string | null;
+  closed_at?: string | null;
+  reopened_at?: string | null;
+  reopen_count?: number;
+  reporter_notified_at?: string | null;
   created_at: string;
   updated_at: string;
   assignee: UserSummary | null;
@@ -453,9 +480,28 @@ export interface RepairEvidence {
   mime_type: string | null;
   note: string | null;
   location: GeoPoint | null;
+  gps_accuracy_m?: number | null;
   captured_at: string | null;
   created_at: string;
   url: string | null;
+  verification_status?: VerificationStatus | null;
+  verification_checks?: {
+    checked_at?: string;
+    checks?: { code: string; label?: string; passed: boolean; message?: string; [key: string]: unknown }[];
+    failures?: string[];
+    warnings?: string[];
+    requires_manual_review?: boolean;
+  } | null;
+  yolo_result?: Record<string, unknown> | null;
+  quality_result?: Record<string, unknown> | null;
+  location_verified?: boolean;
+  location_distance_m?: number | null;
+  similarity_score?: number | null;
+  duplicate_detected?: boolean;
+  review_reason?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  uploader?: UserSummary | null;
 }
 
 export interface TicketReportEntry {
@@ -562,7 +608,7 @@ export interface CitizenFeedbackItem {
   report_id: string | null;
   user_id: string;
   user_name: string | null;
-  feedback_type: "confirm_repair" | "dispute_repair";
+  feedback_type: "confirm_repair" | "dispute_repair" | "comment";
   comment: string | null;
   created_at: string;
 }
@@ -610,6 +656,11 @@ export interface TicketTrackingData {
     id: string;
     evidence_type: EvidenceType;
     note: string | null;
+    verification_status?: VerificationStatus | null;
+    location_verified?: boolean;
+    location_distance_m?: number | null;
+    gps_accuracy_m?: number | null;
+    duplicate_detected?: boolean;
     captured_at: string | null;
     created_at: string;
     url: string | null;
@@ -1083,4 +1134,112 @@ export interface ApiEnvelope<T> {
 export interface Paged<T> {
   items: T[];
   pagination: Pagination;
+}
+
+export interface RoadHistoryImage {
+  id: string;
+  url: string | null;
+  captured_at: string | null;
+}
+
+export interface RoadHistoryTicket {
+  id: string;
+  ticket_number: string;
+  title: string;
+  status: TicketStatus;
+  priority: TicketPriority | null;
+  damage_type: DamageType | null;
+  report_count: number;
+  reopen_count: number;
+  created_at: string | null;
+  repair_submitted_at: string | null;
+  approved_at: string | null;
+  repaired_at: string | null;
+  before_images: RoadHistoryImage[];
+  after_images: RoadHistoryImage[];
+}
+
+export interface RoadSegmentHistory extends RoadSegment {
+  reports: {
+    id: string;
+    reference_code: string;
+    ticket_id: string;
+    ticket_number: string;
+    damage_type: DamageType | null;
+    severity_claim: SeverityLevel | null;
+    description: string | null;
+    location: GeoPoint | null;
+    gps_accuracy_m: number | null;
+    submitted_at: string | null;
+    status: ReportStatus | null;
+    reporter_name: string | null;
+    images: RoadHistoryImage[];
+  }[];
+  tickets: RoadHistoryTicket[];
+  health_trends: {
+    condition_score: number | null;
+    health_grade: HealthGrade;
+    active_ticket_count: number;
+    calculated_at: string | null;
+    trigger: string;
+  }[];
+  recurring_damage_locations: {
+    latitude: number;
+    longitude: number;
+    ticket_count: number;
+    report_count: number;
+    reopened_tickets: number;
+    ticket_numbers: string[];
+    damage_types: string[];
+  }[];
+}
+
+export interface AuthorityAnalytics {
+  generated_at: string;
+  jurisdiction_id: string | null;
+  average_repair_duration: {
+    average_days: number | null;
+    average_hours: number | null;
+    sample_size: number;
+  };
+  repair_completion_rate: {
+    rate_percent: number | null;
+    completed_tickets: number;
+    total_tickets: number;
+  };
+  reopened_ticket_rate: {
+    rate_percent: number | null;
+    reopened_tickets: number;
+    total_tickets: number;
+  };
+  recurring_damage_areas: {
+    key: string;
+    road_segment_id: string | null;
+    road_segment_name: string | null;
+    road_segment_code: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    ticket_count: number;
+    report_count: number;
+    reopened_tickets: number;
+    active_tickets: number;
+    damage_types: string[];
+    ticket_numbers: string[];
+  }[];
+  ward_wise_road_health: {
+    ward_id: string;
+    ward_name: string;
+    code: string | null;
+    total_segments: number;
+    assessed_segments: number;
+    not_assessed_segments: number;
+    average_health_score: number | null;
+    grade_counts: Record<HealthGrade, number>;
+  }[];
+  critical_ticket_resolution_trends: {
+    period: string;
+    created: number;
+    resolved: number;
+    average_resolution_days: number | null;
+  }[];
 }

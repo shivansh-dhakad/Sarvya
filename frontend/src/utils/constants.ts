@@ -2,6 +2,8 @@ import type {
   AssignmentStatus,
   DamageType,
   EvidenceType,
+  HealthGrade,
+  VerificationStatus,
   NotificationType,
   ReportStatus,
   SeverityLevel,
@@ -76,6 +78,10 @@ export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
   triaged: "Triaged",
   assigned: "Assigned",
   in_progress: "In progress",
+  repair_submitted: "Repair submitted",
+  under_verification: "Under verification",
+  approved: "Approved",
+  reopened: "Reopened",
   resolved: "Resolved",
   closed: "Closed",
   rejected: "Rejected",
@@ -86,6 +92,10 @@ export const TICKET_STATUS_TONES: Record<TicketStatus, Tone> = {
   triaged: "warning",
   assigned: "brand",
   in_progress: "warning",
+  repair_submitted: "info",
+  under_verification: "brand",
+  approved: "success",
+  reopened: "danger",
   resolved: "success",
   closed: "neutral",
   rejected: "danger",
@@ -94,11 +104,47 @@ export const TICKET_STATUS_TONES: Record<TicketStatus, Tone> = {
 export const TICKET_STATUS_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   open: ["triaged", "rejected"],
   triaged: ["assigned", "in_progress", "rejected"],
-  assigned: ["in_progress", "triaged"],
-  in_progress: ["resolved", "assigned"],
-  resolved: ["closed", "in_progress"],
-  closed: [],
-  rejected: [],
+  assigned: ["in_progress", "triaged", "rejected"],
+  in_progress: ["resolved", "assigned", "repair_submitted"],
+  repair_submitted: ["under_verification", "in_progress", "reopened"],
+  under_verification: ["approved", "in_progress", "reopened"],
+  approved: ["closed", "reopened"],
+  reopened: ["in_progress", "repair_submitted", "triaged"],
+  resolved: ["closed", "in_progress", "reopened"],
+  closed: ["reopened"],
+  rejected: ["reopened"],
+};
+
+export const HEALTH_GRADE_LABELS: Record<HealthGrade, string> = {
+  healthy: "Healthy",
+  good: "Good",
+  needs_attention: "Needs attention",
+  poor: "Poor",
+  critical: "Critical",
+  not_assessed: "Not assessed",
+};
+
+export const HEALTH_GRADE_TONES: Record<HealthGrade, Tone> = {
+  healthy: "success",
+  good: "success",
+  needs_attention: "warning",
+  poor: "danger",
+  critical: "danger",
+  not_assessed: "neutral",
+};
+
+export const VERIFICATION_STATUS_LABELS: Record<VerificationStatus, string> = {
+  pending: "Pending",
+  passed: "Checks passed",
+  failed: "Checks failed",
+  needs_review: "Needs review",
+};
+
+export const VERIFICATION_STATUS_TONES: Record<VerificationStatus, Tone> = {
+  pending: "neutral",
+  passed: "success",
+  failed: "danger",
+  needs_review: "warning",
 };
 
 export const PRIORITY_LABELS: Record<TicketPriority, string> = {

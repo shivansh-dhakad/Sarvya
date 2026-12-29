@@ -21,7 +21,7 @@ export function CitizenTicketTrackingPage() {
   const { success, error: toastError } = useToast();
 
   const [comment, setComment] = useState("");
-  const [submitting, setSubmitting] = useState<"confirm_repair" | "dispute_repair" | null>(null);
+  const [submitting, setSubmitting] = useState<"confirm_repair" | "dispute_repair" | "comment" | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const { data: ticket, loading, error, reload } = useApi(
@@ -41,10 +41,14 @@ export function CitizenTicketTrackingPage() {
     );
   }
 
-  const submitFeedback = async (type: "confirm_repair" | "dispute_repair") => {
+  const submitFeedback = async (type: "confirm_repair" | "dispute_repair" | "comment") => {
     setFormError(null);
     if (type === "dispute_repair" && comment.trim().length < 3) {
       setFormError(dict.ticket.disputeReasonRequired);
+      return;
+    }
+    if (type === "comment" && comment.trim().length < 3) {
+      setFormError("Write a short comment first.");
       return;
     }
     setSubmitting(type);
@@ -187,6 +191,15 @@ export function CitizenTicketTrackingPage() {
                 {dict.ticket.disputeRepair}
               </Button>
             </div>
+            <Button
+              variant="secondary"
+              loading={submitting === "comment"}
+              disabled={submitting !== null || comment.trim().length < 3}
+              onClick={() => void submitFeedback("comment")}
+              className="w-full"
+            >
+              {dict.ticket.addComment}
+            </Button>
           </CardBody>
         </Card>
       )}
@@ -199,10 +212,20 @@ export function CitizenTicketTrackingPage() {
               {ticket.feedback.map((item) => (
                 <li key={item.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Badge tone={item.feedback_type === "confirm_repair" ? "success" : "warning"}>
+                    <Badge
+                      tone={
+                        item.feedback_type === "confirm_repair"
+                          ? "success"
+                          : item.feedback_type === "dispute_repair"
+                            ? "warning"
+                            : "neutral"
+                      }
+                    >
                       {item.feedback_type === "confirm_repair"
                         ? dict.ticket.confirmedTag
-                        : dict.ticket.disputedTag}
+                        : item.feedback_type === "dispute_repair"
+                          ? dict.ticket.disputedTag
+                          : "Comment"}
                     </Badge>
                     <span className="text-xs text-slate-500">{formatDateTime(item.created_at)}</span>
                   </div>

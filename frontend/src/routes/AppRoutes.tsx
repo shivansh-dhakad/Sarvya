@@ -11,10 +11,13 @@ import { JurisdictionsPage } from "../pages/admin/JurisdictionsPage";
 import { MonitoringPage } from "../pages/admin/MonitoringPage";
 import { ScoringPage } from "../pages/admin/ScoringPage";
 import { UsersPage } from "../pages/admin/UsersPage";
+import { AuthorityAnalyticsPage } from "../pages/authority/AuthorityAnalyticsPage";
 import { AuthorityDashboard } from "../pages/authority/AuthorityDashboard";
 import { AuthorityMapPage } from "../pages/authority/AuthorityMapPage";
 import { AuthorityReportsPage } from "../pages/authority/AuthorityReportsPage";
 import { InvestigationPage } from "../pages/authority/InvestigationPage";
+import { RoadHealthPage } from "../pages/authority/RoadHealthPage";
+import { RoadHistoryPage } from "../pages/authority/RoadHistoryPage";
 import { TeamsPage } from "../pages/authority/TeamsPage";
 import { TicketDetailPage } from "../pages/authority/TicketDetailPage";
 import { TicketsPage } from "../pages/authority/TicketsPage";
@@ -81,6 +84,9 @@ export function AppRoutes() {
         <Route path="reports" element={<AuthorityReportsPage />} />
         <Route path="map" element={<AuthorityMapPage />} />
         <Route path="investigations" element={<InvestigationPage />} />
+        <Route path="road-health" element={<RoadHealthPage />} />
+        <Route path="road-health/:segmentId" element={<RoadHistoryPage />} />
+        <Route path="analytics" element={<AuthorityAnalyticsPage />} />
         <Route path="teams" element={<TeamsPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="profile" element={<ProfilePage />} />

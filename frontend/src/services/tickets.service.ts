@@ -1,5 +1,15 @@
 import { api, unwrap, unwrapPaged } from "./api";
-import type { ApiEnvelope, Paged, PriorityExplanation, Ticket, TicketInvestigation, TicketInvestigationNote, TicketSummary, TicketTrackingData } from "../types";
+import type {
+  ApiEnvelope,
+  Paged,
+  PriorityExplanation,
+  RepairEvidence,
+  Ticket,
+  TicketInvestigation,
+  TicketInvestigationNote,
+  TicketSummary,
+  TicketTrackingData,
+} from "../types";
 import { buildQuery } from "../utils/format";
 
 export interface TicketListParams {
@@ -83,12 +93,30 @@ export const ticketsService = {
     if (note) form.append("note", note);
     await api.post(`/tickets/${ticketId}/evidence`, form);
   },
+  async uploadAfterEvidence(ticketId: string, form: FormData): Promise<RepairEvidence> {
+    return unwrap(api.post<ApiEnvelope<RepairEvidence>>(`/tickets/${ticketId}/repair-evidence`, form));
+  },
+  async startVerification(ticketId: string, reason?: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/verification/start`, { reason }));
+  },
+  async verificationDecision(ticketId: string, decision: "approve" | "reject", reason: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/verification/decision`, { decision, reason }));
+  },
+  async timeoutDecision(ticketId: string, decision: "approve" | "reject" | "close", reason: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/verification/timeout-decision`, { decision, reason }));
+  },
+  async closeTicket(ticketId: string, reason: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/close`, { reason }));
+  },
+  async reopenTicket(ticketId: string, reason: string): Promise<Ticket> {
+    return unwrap(api.post<ApiEnvelope<Ticket>>(`/tickets/${ticketId}/reopen`, { reason }));
+  },
   async track(ticketId: string): Promise<TicketTrackingData> {
     return unwrap(api.get<ApiEnvelope<TicketTrackingData>>(`/tickets/${ticketId}/track`));
   },
   async submitFeedback(
     ticketId: string,
-    payload: { feedback_type: "confirm_repair" | "dispute_repair"; comment?: string },
+    payload: { feedback_type: "confirm_repair" | "dispute_repair" | "comment"; comment?: string },
   ): Promise<{ ticket_status: string; closed: boolean; message: string }> {
     return unwrap(
       api.post<ApiEnvelope<{ ticket_status: string; closed: boolean; message: string }>>(
