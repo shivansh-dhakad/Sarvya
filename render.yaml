@@ -10,7 +10,9 @@ services:
     rootDir: backend
     plan: starter
     buildCommand: pip install -r requirements.txt gunicorn==23.0.0
-    startCommand: flask --app app db upgrade && flask --app app seed && gunicorn "run:app" --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120
+    # Demo accounts are provisioned in Supabase Auth and the application DB
+    # before Gunicorn starts, so the credentials shown by the frontend work.
+    startCommand: flask --app app db upgrade && flask --app app seed && flask --app app seed-demo && gunicorn "run:app" --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 120
     healthCheckPath: /api/v1/health
     envVars:
       - key: APP_ENV
