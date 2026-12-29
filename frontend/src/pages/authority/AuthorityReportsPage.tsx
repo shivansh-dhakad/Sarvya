@@ -83,11 +83,26 @@ export function AuthorityReportsPage() {
 
   const createTicketFromReport = () => {
     if (!report) return;
+    if (!report.jurisdiction_id) {
+      toastError("This report has no jurisdiction, so it cannot be converted into a ticket.");
+      return;
+    }
+    if (!report.location) {
+      toastError("This report has no usable location, so it cannot be converted into a ticket.");
+      return;
+    }
+    const jurisdictionId = report.jurisdiction_id;
+    const { latitude, longitude } = report.location;
     void run("ticket", async () => {
       const ticket = await ticketsService.create({
         title: `${DAMAGE_TYPE_LABELS[report.damage_type]} · ${report.reference_code}`,
         description: report.description ?? undefined,
         damage_type: report.damage_type,
+        verified_severity: report.severity_claim ?? undefined,
+        jurisdiction_id: jurisdictionId,
+        road_segment_id: report.road_segment_id,
+        latitude,
+        longitude,
         report_ids: [report.id],
       });
       success(`Ticket ${ticket.ticket_number} created from ${report.reference_code}.`);
