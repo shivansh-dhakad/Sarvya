@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import hmac
+from datetime import datetime, timezone
+
 import sqlalchemy as sa
-from flask import Blueprint, current_app, jsonify
+from flask import Blueprint, current_app, jsonify, request
 
 from app.extensions import db
+from app.middleware.rate_limit import rate_limit
+from app.utils.errors import AuthenticationError
 from app.utils.responses import success_response
 
 bp = Blueprint("health", __name__)
@@ -34,6 +39,29 @@ def health():
             db.session.rollback()
             payload["data"]["inference"] = {"status": "unknown"}
     return jsonify(payload), 200 if db_ok else 503
+
+
+@bp.route("/wakeup", methods=["GET", "HEAD"])
+@rate_limit("wakeup", max_requests=30, window_seconds=60)
+def wakeup():
+    """Lightweight keep-alive endpoint for an external scheduled job.
+
+    It deliberately does not touch the database or inference stack, so a simple
+    request is enough to wake a sleeping Render web service. Set WAKEUP_TOKEN
+    in the deployment environment to require the X-Wakeup-Token header.
+    """
+    expected = str(current_app.config.get("WAKEUP_TOKEN") or "")
+    supplied = request.headers.get("X-Wakeup-Token", "")
+    if expected and not hmac.compare_digest(supplied, expected):
+        raise AuthenticationError("A valid X-Wakeup-Token header is required.", code="invalid_wakeup_token")
+
+    return success_response(
+        {
+            "status": "awake",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+        message="Wake-up request acknowledged.",
+    )
 
 
 @bp.get("/health/inference")
