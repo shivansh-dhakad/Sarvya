@@ -29,6 +29,10 @@ services:
         value: rq
       - key: RATE_LIMIT_BACKEND
         value: redis
+      # The dedicated worker performs the recovery/outbox sweep. Keeping this
+      # disabled avoids starting one polling thread in every Gunicorn process.
+      - key: OUTBOX_RELAY_ENABLED
+        value: "false"
       - key: RQ_QUEUE_NAME
         value: pavexa-inference
       - key: AUTH_PROVIDER
