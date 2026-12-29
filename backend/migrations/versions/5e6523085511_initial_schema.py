@@ -66,12 +66,21 @@ def upgrade():
         # an existing Supabase extension can fire its managed RLS event trigger
         # against spatial_ref_sys, which the application role does not own.
         # Only attempt creation when the extension is genuinely absent.
-        postgis_installed = bool(
+        # Supabase pre-provisions PostGIS and owns its system tables. In some
+        # projects the extension catalog entry is not visible to the connected
+        # role even though ``spatial_ref_sys`` already exists. Calling CREATE
+        # EXTENSION in that state fires Supabase's RLS event trigger and fails
+        # with ``must be owner of table spatial_ref_sys``. Treat the managed
+        # system table as proof that PostGIS is available and never recreate it.
+        postgis_available = bool(
             bind.execute(
-                sa.text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis')")
+                sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') "
+                    "OR to_regclass('public.spatial_ref_sys') IS NOT NULL"
+                )
             ).scalar()
         )
-        if not postgis_installed:
+        if not postgis_available:
             op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
     # ------------------------------------------------------------------ jurisdictions
