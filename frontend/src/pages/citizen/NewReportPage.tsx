@@ -738,7 +738,7 @@ export function NewReportPage() {
               longitude={parsedLng}
               accuracyM={gpsAccuracyM}
               verified={isVerifiedGps}
-              height="120px"
+              height="clamp(260px, 55vw, 360px)"
               onSelect={handleManualPick}
             />
             <span className="pointer-events-none absolute bottom-1.5 left-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest px-2 py-0.5 font-label text-label-sm text-light-on-surface">
