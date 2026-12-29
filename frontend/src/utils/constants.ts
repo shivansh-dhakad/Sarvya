@@ -198,7 +198,7 @@ export const ADMIN_PERMISSIONS: { key: string; label: string; description: strin
   { key: "reports.read", label: "Read all reports", description: "Read and review citizen reports across all jurisdictions." },
 ];
 
-// Demo accounts created by `flask --app app seed-demo` (development and demos only).
+// Demo accounts created by `flask --app app seed-demo`.
 export const DEMO_ACCOUNTS: {
   role: UserRole;
   label: string;

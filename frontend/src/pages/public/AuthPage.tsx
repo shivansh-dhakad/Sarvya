@@ -89,7 +89,7 @@ export function AuthPage({ initialMode }: { initialMode: AuthMode }) {
     if (window.location.pathname !== "/login") navigate("/login", { replace: true });
     setSigninEmail(demoEmail);
     setSigninPassword(demoPassword);
-    setDemoBanner(`Loaded ${demoEmail} for local demo sign-in.`);
+    setDemoBanner(`Loaded ${demoEmail} for demo sign-in.`);
     setDemoBusy(demoEmail);
     setSigninSubmitting(true);
     try {
@@ -206,7 +206,7 @@ export function AuthPage({ initialMode }: { initialMode: AuthMode }) {
                   DEMO ACCOUNTS
                 </span>
                 <span data-design-text-token="mono-sm" className="font-mono text-mono-sm text-light-on-primary-container">
-                  Local demos only
+                            Demo accounts
                 </span>
               </div>
 
