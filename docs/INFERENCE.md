@@ -7,13 +7,11 @@ The original repository `shivansh-dhakad/DataSprint-2.0-Road-Damage-Detection` (
 | Item | Verified value |
 |------|----------------|
 | Main model | `backend/models/yolo26s(1024).pt` at image size 1088, TTA on (`augment=True`), NMS IoU 0.45, raw conf 0.001, `max_det` 100 |
-| Secondary model | `backend/models/yolo26s(640).pt` at image size 640, no TTA, same NMS and conf |
-| Fusion | Weighted Box Fusion from the reference `wbf_image`: per class, IoU 0.55, model weights 1:1, fused score = mean(member scores) × (members / models), top 100 boxes |
 | Classes | Taken from the loaded model's `names`: `0: D00`, `1: D10`, `2: D20`, `3: D40` |
 | Colour order | RGB array reversed to BGR for Ultralytics, same as the reference |
 | Head switch | `end2end=False` is passed (with a fallback for older Ultralytics) to keep classic NMS, as tuned |
 
-Models load once per worker process. Weight files are never modified; tests assert their SHA-256 hashes (`70f3f8e9...` main, `fca63248...` secondary).
+The model loads once per worker process. The weight file is never modified; tests assert its SHA-256 hash (`70f3f8e9...`).
 
 Justified additions outside the reference:
 
@@ -27,9 +25,8 @@ Justified additions outside the reference:
 ```
 backend/app/services/inference/
   config.py       InferenceSettings built from app config / env
-  detector.py     EnsembleDetector: load, warm-up, TTA main + secondary + WBF (one instance per process, RLock)
+  detector.py     EnsembleDetector: load, warm-up, and TTA for the single model (one instance per process, RLock)
   engine.py       Process-wide engine singleton (get_engine / set_engine / reset_engine)
-  wbf.py          Reference iou_vec / wbf_image (verbatim algorithm)
   preprocess.py   decode_rgb (EXIF), prepare_working_copy (downscale + scale factors)
   quality.py      brightness, contrast, Laplacian sharpness, resolution gates
   predictions.py  normalize_detections, decide (damage / no damage / manual review)
@@ -78,7 +75,7 @@ The API process never runs model inference in request handling.
 - Original images are stored unchanged. Large images are downscaled to at most 2048 px on the longest side for inference only. Previews are JPEG-compressed.
 - Inference latency is measured (`timings` stages and `inference_duration_ms`) and returned in `inference_duration`.
 - RQ concurrency: run one worker process per available GPU, or a small number of CPU workers. Each process loads its own ~2-model copy; do not start more workers than the hardware can hold.
-- Real-model timings measured locally on CPU (Windows, Python 3.13): both models load in under 1 s, first full main@1088+TTA pass about 10 s, secondary@640 about 0.4 s per image. GPU latency was not measured (no GPU available).
+- Real-model timings should be remeasured after deployment on the selected CPU/GPU tier. GPU latency was not measured locally.
 
 ## 7. Worker health monitoring
 
@@ -115,7 +112,7 @@ Without Redis, `QUEUE_BACKEND=auto` falls back to the in-process `LocalQueue` de
 
 ## 9. Settings
 
-All keys are in `backend/.env.example`. The important ones: `QUEUE_BACKEND`, `REDIS_URL`, `RQ_QUEUE_NAME`, `INFERENCE_MAIN_WEIGHTS`, `INFERENCE_SECONDARY_WEIGHTS`, `INFERENCE_DEVICE`, `INFERENCE_MAIN_IMGSZ` (1088), `INFERENCE_SECONDARY_IMGSZ` (640), `INFERENCE_MAIN_TTA`, `INFERENCE_NMS_IOU` (0.45), `INFERENCE_RAW_CONF` (0.001), `INFERENCE_WBF_IOU` (0.55), `INFERENCE_WBF_WEIGHTS` (1.0,1.0), `INFERENCE_MAX_DETECTIONS` (100), `INFERENCE_CONFIDENCE_THRESHOLD` (0.25), `INFERENCE_LOW_CONFIDENCE_FLOOR` (0.10), quality gates (`QUALITY_*`), retry/recovery (`INFERENCE_MAX_ATTEMPTS`, `INFERENCE_RETRY_INTERVALS`, `INFERENCE_STALE_JOB_SECONDS`), worker heartbeat and relay settings.
+All keys are in `backend/.env.example`. The important ones: `QUEUE_BACKEND`, `REDIS_URL`, `RQ_QUEUE_NAME`, `INFERENCE_MAIN_WEIGHTS`, `INFERENCE_DEVICE`, `INFERENCE_MAIN_IMGSZ` (1088), `INFERENCE_MAIN_TTA`, `INFERENCE_NMS_IOU` (0.45), `INFERENCE_RAW_CONF` (0.001), `INFERENCE_MAX_DETECTIONS` (100), `INFERENCE_CONFIDENCE_THRESHOLD` (0.25), `INFERENCE_LOW_CONFIDENCE_FLOOR` (0.10), quality gates (`QUALITY_*`), retry/recovery (`INFERENCE_MAX_ATTEMPTS`, `INFERENCE_RETRY_INTERVALS`, `INFERENCE_STALE_JOB_SECONDS`), worker heartbeat and relay settings.
 
 ## 10. Tests and limits
 

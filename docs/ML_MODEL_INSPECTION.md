@@ -7,7 +7,6 @@ Phase 1 does **not** run inference, retrain, rename, replace or modify any model
 | File | Size (bytes) | Last modified | SHA-256 |
 |------|-------------:|---------------|---------|
 | `yolo26s(1024).pt` | 20,403,653 | 2026-11-24 07:41 | `70f3f8e9684ca0f9d1142d5d73856c3e4e4b651f8877c8e8e90937992d074c9f` |
-| `yolo26s(640).pt` | 20,322,373 | 2026-11-23 19:26 | `fca632480f4c3dace6a4f9a3f5932c4ed356a18138cd5a6f096e5073b05da39b` |
 
 - Both files were left exactly as delivered. No file in `backend/models/` was opened for training, loading or conversion.
 - The names are kept as delivered (including the parentheses). Phase 2 must map them to model references in configuration rather than renaming the files.

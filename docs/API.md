@@ -444,7 +444,7 @@ Same access rules as `/status`. Returns the structured result for all images of 
 | `bounding_boxes` | Accepted boxes in original image pixels: `{class_id, class_code, class_label, confidence, x_min, y_min, x_max, y_max, width, height}`. |
 | `class_labels` | Human labels matching the accepted boxes, from the model's class mapping. |
 | `confidence_scores` | Fused confidence of each accepted box (0–1). |
-| `ensemble_metadata` | Verified pipeline settings: main 1088 + TTA, secondary 640, NMS IoU 0.45, WBF IoU 0.55, weights 1:1, class mapping, thresholds, per-stage timings, quality stats. |
+| `ensemble_metadata` | Verified single-model settings: YOLO26s 1024 at 1088 with TTA, NMS IoU 0.45, class mapping, thresholds, timings, and quality stats. |
 | `model_versions` | Weight file names with input size/TTA, SHA-256 of both weight files, Ultralytics and Torch versions. |
 | `inference_duration` | `{milliseconds, seconds, per_image: [{image_id, milliseconds}]}` measured on the worker, or `null` before the first result. |
 | `image_quality_warnings` | `[{code, severity, message, metric, image_id}]`. `severity: "severe"` forces manual review (`low_resolution`, `blurry_image`, `too_dark`, `too_bright`); `low_contrast` is a warning only. |

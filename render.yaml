@@ -55,8 +55,6 @@ services:
         value: INFO
       - key: INFERENCE_MAIN_WEIGHTS
         value: models/yolo26s(1024).pt
-      - key: INFERENCE_SECONDARY_WEIGHTS
-        value: models/yolo26s(640).pt
 
   - type: worker
     name: sarvya-inference-worker
@@ -117,8 +115,6 @@ services:
         value: report-images
       - key: INFERENCE_MAIN_WEIGHTS
         value: models/yolo26s(1024).pt
-      - key: INFERENCE_SECONDARY_WEIGHTS
-        value: models/yolo26s(640).pt
       - key: INFERENCE_WARMUP_ENABLED
         value: "true"
       - key: WORKER_HEARTBEAT_SECONDS

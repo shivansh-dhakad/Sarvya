@@ -2,7 +2,7 @@
 
 ## Delivered
 
-1. **Verified model integration** — Both YOLO26s models load unchanged from `backend/models/`. The reference ensemble was verified and reused: main `yolo26s(1024).pt` at 1088 with TTA, secondary `yolo26s(640).pt` at 640, NMS IoU 0.45, raw conf 0.001, reference Weighted Box Fusion (IoU 0.55, weights 1:1, top 100), classes from the model (`D00`, `D10`, `D20`, `D40`), RGB input reversed to BGR.
+1. **Verified model integration** — The single `yolo26s(1024).pt` model loads from `backend/models/` at 1088 with TTA, NMS IoU 0.45, raw conf 0.001, top 100 detections, classes from the model (`D00`, `D10`, `D20`, `D40`), and RGB input reversed to BGR.
 2. **Reusable inference service** — `backend/app/services/inference/` (config, detector, engine, WBF, preprocessing, quality, decisions, preview rendering, queue, jobs, worker, relay, health). Models load and warm up once per worker process.
 3. **Structured predictions** — All required keys: `report_id`, `processing_status`, `detected_damage`, `damage_categories`, `bounding_boxes`, `class_labels`, `confidence_scores`, `ensemble_metadata`, `model_versions`, `inference_duration`, `image_quality_warnings`, `requires_manual_review` (plus decision, messages, previews, manual-review state, per-image details).
 4. **Three decision outcomes** — Damage detected (saved predictions + annotated preview); no damage (exact message `No damage detected in this image.`, no claim that the road is damage-free, manual review available); uncertain/poor quality (manual review with reasons, retake or continue). Model confidence never sets physical severity or ticket priority.

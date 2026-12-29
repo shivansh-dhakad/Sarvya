@@ -78,6 +78,7 @@ Production mode requires Redis + RQ (`QUEUE_BACKEND=rq`) for asynchronous YOLO26
 | Variable | Value / Notes |
 |----------|---------------|
 | `APP_ENV` | `production` |
+| `PYTHON_VERSION` | `3.13.5` (keeps the pinned SQLAlchemy/Flask stack compatible) |
 | `SECRET_KEY` | Long random string (generate via Render's **Generate** button or `openssl rand -hex 32`) |
 | `WAKEUP_TOKEN` | Optional random secret for the keep-alive endpoint; send it as `X-Wakeup-Token` |
 | `DATABASE_URL` | `postgresql+psycopg2://postgres.<ref>:<password>@<host>:5432/postgres` |
@@ -136,9 +137,9 @@ To process YOLO26s road-damage inference jobs off the API process:
 4. Verify worker health:
    - `GET https://sarvya-api.onrender.com/api/v1/health/inference` → confirm `workers.active >= 1` and `queue.reachable: true`.
 
-> **Resource tip:** Loading both YOLO26s models (`yolo26s(1024).pt` and `yolo26s(640).pt`) requires extra RAM. On very small memory tiers, consider starting with a higher-RAM worker plan or adjusting `INFERENCE_DEVICE=cpu` / `INFERENCE_WARMUP_ENABLED=false`.
+> **Resource tip:** The worker loads one YOLO26s 1024 model. On very small memory tiers, consider `INFERENCE_DEVICE=cpu` / `INFERENCE_WARMUP_ENABLED=false`.
 
-> **Model files on Render:** the repository ignores `backend/models/*.pt`. A Git-based Render deploy starts without model files. Attach a persistent disk, or run a secure download step from private storage, so the worker has `backend/models/yolo26s(1024).pt` and `backend/models/yolo26s(640).pt` (or point `INFERENCE_MAIN_WEIGHTS` / `INFERENCE_SECONDARY_WEIGHTS` to their location). Verify the hashes before starting the worker.
+> **Model files on Render:** the repository ignores `backend/models/*.pt`. A Git-based Render deploy starts without model files. Attach a persistent disk, or run a secure download step from private storage, so the worker has `backend/models/yolo26s(1024).pt`. Verify the hash before starting the worker.
 
 ---
 
@@ -186,6 +187,7 @@ To process YOLO26s road-damage inference jobs off the API process:
 | **CORS error in browser** | Ensure `CORS_ORIGINS` on Render matches the exact Vercel origin (`https://...`, no trailing `/`). |
 | **`AUTH_PROVIDER=local` rejected** | Set `AUTH_PROVIDER=supabase` and provide `SUPABASE_URL` + `SUPABASE_SECRET_KEY`. |
 | **Queue unreachable / `degraded`** | Verify `REDIS_URL` has no trailing spaces, uses `rediss://` for Upstash TLS, and uses the Internal URL if using Render Key Value. |
+| **`QUEUE_BACKEND` must be `rq`** | Set `QUEUE_BACKEND=rq` on the Render web service and worker. The application also normalizes an inherited `auto` value to `rq` in production. |
 | **Deep link returns 404 on Vercel** | Confirm `frontend/vercel.json` has the SPA rewrite rule to `/index.html`. |
 | **Worker OOM on startup** | Increase the Render Background Worker RAM plan or set `INFERENCE_WARMUP_ENABLED=false`. |
 | **Database connection error** | Confirm `DATABASE_URL` starts with `postgresql+psycopg2://` (not bare `postgres://`). |
@@ -201,7 +203,7 @@ export SECRET_KEY="$(openssl rand -hex 32)"
 export POSTGRES_PASSWORD="<strong-db-password>"
 export CORS_ORIGINS="https://your-frontend.example"
 export SUPABASE_URL=... SUPABASE_PUBLISHABLE_KEY=... SUPABASE_SECRET_KEY=... SUPABASE_JWT_SECRET=...
-# Put yolo26s(1024).pt and yolo26s(640).pt in backend/models/ first.
+# Put yolo26s(1024).pt in backend/models/ first.
 docker compose up --build -d
 docker compose logs -f api worker
 curl http://127.0.0.1:8000/api/v1/health
@@ -209,7 +211,7 @@ curl http://127.0.0.1:8000/api/v1/health
 
 The migration job runs `flask --app app db upgrade && flask --app app seed` before API/worker start. Keep PostgreSQL and Redis ports private; expose only the API (or put it behind a TLS proxy).
 
-Model weights are not committed (`.gitignore` excludes `backend/models/*.pt`). Provide them from secure artifact storage into `backend/models/` or mount them read-only at `/app/models`. Verify SHA-256 hashes (`70f3f8e9...` main, `fca63248...` secondary) before starting the worker. Benchmark CPU inference (~1.1 s per two-model image on the audit machine CPU) and available GPU memory before choosing worker size; do not assume GPU hosting.
+Model weights are not committed (`.gitignore` excludes `backend/models/*.pt`). Provide `yolo26s(1024).pt` from secure artifact storage into `backend/models/` or mount it read-only at `/app/models`. Verify its SHA-256 hash (`70f3f8e9...`) before starting the worker. Benchmark CPU inference and available GPU memory before choosing worker size; do not assume GPU hosting.
 
 Health checks: API `GET /api/v1/health`, worker/model `GET /api/v1/health/inference`. Use `LOG_FORMAT=json` for centralized logs and monitor the admin monitoring page (`/dashboard/admin/monitoring`).
 

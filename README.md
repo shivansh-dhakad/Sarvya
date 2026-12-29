@@ -160,9 +160,8 @@ The API queues photo analysis and returns at once. It never waits for model infe
 The two existing model files are unchanged and are **not** stored in source control (`.gitignore` excludes `backend/models/*.pt`):
 
 - `backend/models/yolo26s(1024).pt` — main model, SHA-256 `70f3f8e9684ca0f9d1142d5d73856c3e4e4b651f8877c8e8e90937992d074c9f`
-- `backend/models/yolo26s(640).pt` — secondary model, SHA-256 `fca632480f4c3dace6a4f9a3f5932c4ed356a18138cd5a6f096e5073b05da39b`
 
-Provide these files from secure artifact storage (object storage, release asset or a read-only volume) and copy/mount them into `backend/models/` for the API and worker. Override `INFERENCE_MAIN_WEIGHTS` / `INFERENCE_SECONDARY_WEIGHTS` if stored elsewhere. Verify hashes after download. For Docker, mount them at `/app/models` as shown in `docker-compose.yml`; do not bake large weights into the image or commit them.
+Provide the model file from secure artifact storage (object storage, release asset or a read-only volume) and copy/mount it into `backend/models/` for the API and worker. Verify its hash after download. For Docker, mount it at `/app/models` as shown in `docker-compose.yml`; do not bake large weights into the image or commit it.
 
 ## Environment variables
 
@@ -180,7 +179,7 @@ Copy `backend/.env.example` to `backend/.env`. Never commit real secrets. Key va
 | `AUTH_PROVIDER` | `auto`, `supabase` or `local`. `local` is rejected in production. |
 | `CORS_ORIGINS` | Comma-separated allowed frontend origins. |
 | `UPLOAD_FOLDER`, `MAX_CONTENT_LENGTH_MB` | Local upload folder and image size limit (default 10 MB). |
-| `INFERENCE_MAIN_WEIGHTS`, `INFERENCE_SECONDARY_WEIGHTS`, `INFERENCE_DEVICE` | Weight paths and device (`auto` = CUDA when present else CPU). |
+| `INFERENCE_MAIN_WEIGHTS`, `INFERENCE_DEVICE` | Model weight path and device (`auto` = CUDA when present else CPU). |
 | `INFERENCE_*` tuning | Image size, TTA, WBF/NMS IoU, confidence thresholds, retries, stale-job timeout, warm-up, working dimension, preview compression. See `backend/.env.example` for all names. |
 | `QUALITY_*` | Minimum short side, blur threshold, brightness/contrast gates. Poor images go to manual review. |
 | `OUTBOX_*`, `WORKER_HEARTBEAT_SECONDS`, `WORKER_STALE_AFTER_SECONDS` | Reliable enqueue relay and worker health. |

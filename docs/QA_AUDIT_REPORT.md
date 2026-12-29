@@ -1,157 +1,176 @@
-# Sarvya QA, Security, Performance and Deployment Audit Report
+# Sarvya Codebase Audit Report
 
-Date: 2026-12-29
-Scope: existing Sarvya repository (backend, frontend, database migrations, inference pipeline, docs, deployment). No rebuild, no model weight changes.
+**Audit date:** 2026-12-29  
+**Scope:** `backend/`, `frontend/`, deployment configuration, migrations, tests, and local environment configuration  
+**Overall status:** **Conditionally ready** — local automated checks pass, but production deployment still has operational and security prerequisites.
 
-## 1. Verdict
+## Executive summary
 
-**Feature-complete for local/demo use. Not yet verified for production.** All automated backend tests pass (152 passed, 0 failed), the frontend typecheck and production build pass, `npm audit --omit=dev` reports 0 vulnerabilities, and the Python dependency check reports no broken requirements. Several real security and correctness gaps were fixed in this audit.
+The repository passes its local automated checks: the backend suite passes, the frontend production build succeeds, and production configuration rejects unsafe queue/rate-limit settings. The recent database error was a migration/deployment issue involving Supabase's existing `postgis` extension; the migration now checks for the extension before attempting to create it.
 
-Production readiness is still **conditional**: live Supabase/PostgreSQL/PostGIS/CUDA and Docker/Render deployments could not be run in this environment, and no labeled ML evaluation dataset exists. The Redis rate limiter was tested locally against a real Redis 8.12.2 server and against the live Upstash Redis from `backend/.env`, each with two separate API processes; the shared limit held. Treat deployment configs as prepared templates that require a staging run before go-live.
+Remaining production risks are mostly configuration and operational:
 
-## 2. Code audit and fixes made
+1. A database credential was exposed during troubleshooting and must be rotated.
+2. Render does not receive local `.env` files automatically.
+3. The two YOLO model files are excluded from Git and are not downloaded by `render.yaml`.
+4. The ML runtime is large for a small CPU Render service.
+5. No live end-to-end Render/Supabase/Redis/model validation has been performed.
 
-| Area | Finding | Action |
-|------|---------|--------|
-| Private image access | File route trusted the legacy auth interface and did not check report/ticket ownership per user. | Rewrote `backend/app/routes/files.py` to verify bearer tokens, load active users and enforce `can_user_access_file`: admin = all; authority = own jurisdiction; citizen = own redacted/preview files. Raw originals require signed URLs; ticket evidence requires own-jurisdiction authority/admin. Invalid/missing token → 401, unauthorized → 403. |
-| Rate limits | Register, login, refresh and report creation limits were loose or missing. Counters were process-local, so limits did not hold across API workers. | Added limits: register 10, login 20, refresh 30, create report 30 per window (`auth.py`, `reports.py`). Added a Redis-backed atomic sliding-window limiter (`RATE_LIMIT_BACKEND=auto` uses Redis when `REDIS_URL` is set; production requires Redis). Redis failure falls back to memory with a warning, and local/tests use memory. |
-| Cross-jurisdiction listing | Authority could list all jurisdictions. | `jurisdictions.py` list now returns only the authority's own jurisdiction; admin still sees all. |
-| Production secrets | Production accepted the default/placeholder `SECRET_KEY`. | `app/__init__.py` now requires non-default `SECRET_KEY` of at least 32 chars in production, adds `Permissions-Policy` and production HSTS, rejects unsafe production config. |
-| Concurrent ticket updates | Ticket mutation services read without a row lock, so two authorities on PostgreSQL could race approve/reject. | Added `get_ticket(..., for_update=True)` using `SELECT ... FOR UPDATE` and applied it to ticket and repair mutation services. Follow-up review fixed a read-only investigation query that had also taken the lock by mistake. SQLite ignores the clause; PostgreSQL serializes writers. |
-| Frontend dependency | `npm audit` reported a high-severity advisory chain in `react-router` 6. | Upgraded `react-router-dom` to 7.18.8 (compatible API use); typecheck/build pass; audit now 0. |
-| Deployment configs | `vercel.json`, Dockerfile, compose, Render blueprint and `.gitignore` were missing while docs referenced them. | Added `frontend/vercel.json` (SPA rewrite + security headers), `backend/Dockerfile`, `backend/.dockerignore`, `docker-compose.yml` (PostGIS, Redis, migration job, API, worker), `render.yaml`, root `.gitignore` excluding `.env`, uploads and model weights. |
-| Docs | README was stale (93 tests, missing workflows/endpoints/diagrams/deployment). | Rewrote README with architecture and workflow diagrams, full setup, env vars, model provisioning, API summary, deployment, tests and limitations. Updated deployment guide. |
+The repository fixes applied during this audit disable the web-service outbox relay in Render (the dedicated worker remains responsible for recovery) and add a baseline frontend Content Security Policy. Tests and the frontend build were rerun successfully after those changes.
 
-No SQL injection patterns (raw f-string SQL/text SQL) or `dangerouslySetInnerHTML` usage were found. Input validation is centralized through schema/serializer helpers used by API tests. Frontend pages use pagination limits (`per_page` 10–50); no page fetches every ticket or every image into the browser.
+## Verification performed
 
-## 3. Feature completion against acceptance criteria
+| Check | Result | Evidence |
+|---|---|---|
+| Backend tests | **154 collected; full run passed** | `backend/tests/` using Python 3.13; pytest temp was redirected because Windows denied access to its default temp/cache location |
+| Python dependencies | **Passed** | `python -m pip check` returned `No broken requirements found` |
+| Torch runtime | **Passed locally** | Torch `2.16.0+cpu`, TorchVision `0.29.2+cpu`; CUDA unavailable locally (expected) |
+| Frontend production build | **Passed** | `npm run build`; 592 modules, bundle ~1.34 MB / ~348 KB gzip |
+| Production npm audit | **Passed** | `npm audit --omit=dev`: 0 vulnerabilities |
+| Live cloud deployment | **Not verified** | Requires Render/Supabase/Redis credentials and deployed services |
+| Real model inference | **Not verified end-to-end** | Unit tests pass, but deployment must supply ignored `.pt` files |
 
-| Criterion | Status | Evidence |
-|-----------|--------|----------|
-| All three roles work | Pass (automated) | Auth/RBAC/workflow tests; role dashboards and routes present. |
-| Citizen mobile experience | Implemented; not visually verified | Mobile-first pages, report/photo/GPS flow, tracking; no browser visual QA performed. |
-| Authority desktop experience | Implemented; not visually verified | Ticket review, investigation, assignment, verification, road health/history, analytics pages; no browser visual QA. |
-| Both existing YOLO models integrated | Pass | Real-model tests load both weights and verify SHA-256 hashes; benchmark ran both models on CPU. |
-| Asynchronous inference | Pass (tests) | Multipart submit returns queued immediately; worker persists predictions/preview; outbox relay; RQ/broken Redis tests. Live Redis not run. |
-| Duplicate report merging | Pass | Geo/time thresholds, duplicate same-reporter count, nearby distinct potholes stay separate, concurrent matching creates one ticket. |
-| Concurrent requests safe | Pass in tests; partial live gap | Idempotency, concurrent same-key submissions, duplicate job execution, retry/rollback tests; ticket row lock added for PostgreSQL. |
-| Hotspot detection | Pass | Ten unique reporters trigger severe hotspot; configurable thresholds; authority scope enforced. |
-| Admin scoring configuration | Pass | Weight sum validation, unavailable-factor renormalization, versioned explanations, preview/recalculate endpoints. |
-| Repair verification | Pass | GPS/accuracy checks, duplicate after-photo rejection, remaining-damage handling, reporter feedback/timeout, reject/reopen flow. |
-| Road health calculated | Pass | Formula/grade tests, configurable boundaries, reopen handling, history endpoints. |
-| Security checks pass | Pass for tested scope; residual risks listed | New file/auth/scoping/secret tests pass; npm audit 0; remaining risks in Section 6. |
-| Setup reproducible | Mostly | Local commands verified; Docker/Render templates not executed here. |
+## Findings
 
-## 4. Functional, concurrency and load testing
+### Critical — rotate the database credential immediately
 
-Automated backend suite: **152 passed, 0 failed** (`cd backend && .venv/Scripts/python.exe -m pytest -q`), including the QA regression tests in `tests/test_qa_audit.py` (private file access, jurisdiction scoping, production secret, and Redis rate limiting shared across apps, fallback and view-error handling). Real Redis check (Redis 8.12.2, two API processes on ports 5055 and 5056, shared key `sarvya-real-redis-test:auth_login:127.0.0.1`): 20 login requests were allowed across both workers, then both workers returned 429 RATE_LIMITED; 30 concurrent requests gave 20 allowed and 10 limited; Redis ZCARD was 20 with a 61 s TTL. Live Upstash check (TLS `rediss://`, two API processes on ports 5057 and 5058, unique key prefix): 20 alternating login requests were allowed, then both workers returned 429 RATE_LIMITED; with 30 concurrent requests, 20 were allowed (10 per worker) and 10 were limited (5 per worker), and Redis ZCARD was 20 with a 61 s TTL. The first run hit 1 s TLS handshake timeouts during the burst and fell back to per-worker memory limits, so the Redis client timeouts were raised from 1 s/2 s to 5 s/5 s; the rerun passed with no fallback warnings. Live RQ inference check against the same Upstash Redis (`rediss://`, RQ 3.1.0, worker burst mode on Windows): the report job was enqueued, processed by the dedicated worker (`JobStatus.FINISHED`, result `succeeded`), and all test keys and temp data were removed (see `docs/INFERENCE.md`).
+The Supabase database password was pasted into the troubleshooting conversation and stored in a local environment file. `backend/.env` is ignored by Git, but that does not undo exposure.
 
-| Scenario | Result | How covered / limit |
-|----------|--------|---------------------|
-| Multiple citizens submitting simultaneously | Covered for safety, not load-tested at scale | Concurrent same-idempotency test creates one report/ticket; distinct concurrent submissions rely on DB transactions and outbox relay. No multi-thousand-user load test was run. |
-| Multiple reports for the same pothole | Pass | Matching radius, duplicate merge, distinct reporter count; one ticket. |
-| Nearby distinct potholes | Pass | Outside radius stay separate; configurable radius test. |
-| Duplicate HTTP requests | Pass | Idempotency key returns existing report, no duplicate jobs/uploads/tickets. |
-| Redis worker restart / crash | Pass (simulated) | Stale running job recovery, exhausted attempts failure, lost queue entry requeued, retry then success, duplicate job ignored. Real Redis/RQ restart not run. |
-| Worker crash / permanent failure | Pass (simulated) | Failed job moves report to manual review; unreadable image marked failed. |
-| Database connectivity/commit failure | Pass (simulated) | Commit failure rolls back and retries without duplicates. |
-| Failed enqueue | Pass | Job returned to pending for outbox relay. |
-| Multiple authorities updating same ticket | Partially verified | `FOR UPDATE` row locks added to ticket/repair mutations for PostgreSQL; state guards and transition history tested sequentially. A true two-connection PostgreSQL race was not run (no live PostgreSQL). |
-| Lost accepted reports | Pass (tests) | Outbox relay + recovery tests; enqueue failure preserved pending job. |
-| Corrupted scoring calculations | Pass | Weight validation, deterministic ordering, renormalization and recalculation tests. |
+**Impact:** unauthorized database access if the credential is reused or captured elsewhere.
 
-### Measured latency (this Windows machine, local test client, in-memory SQLite; not a network benchmark)
+**Action:** reset the Supabase database password, update Render `DATABASE_URL`, update the local ignored file, and verify that no logs or screenshots contain the old value. Never include the password in source or issue reports.
 
-API latency, separate from inference (median / max over 10–15 requests):
+### High — production environment is not automatically sourced from local files
 
-| Endpoint | Median | Max | Status |
-|----------|--------|-----|--------|
-| `GET /api/v1/health` | 1.49 ms | 9.76 ms | 200 |
-| `POST /api/v1/auth/login` | 7.21 ms | 17.73 ms | 200 |
-| `POST /api/v1/reports` (no image) | 59.12 ms | 110.15 ms | 201 |
-| `GET /api/v1/reports?per_page=20` | 12.08 ms | 16.05 ms | 200 |
+The application loads `backend/.env` through the settings module. Render services do not read a developer's local file; `render.yaml` marks sensitive values as `sync: false` or references them from the web service.
 
-Image report submission adds upload storage time and queues inference; it does not wait for model execution.
+**Evidence:** `backend/app/config/settings.py`, `render.yaml` environment definitions.
 
-## 5. ML testing
+**Impact:** a successful local connection does not prove Render has the same values. Missing or stale `DATABASE_URL`, `SUPABASE_*`, `CORS_ORIGINS`, or `REDIS_URL` causes startup, authentication, or request failures.
 
-Models evaluated: `backend/models/yolo26s(1024).pt` (main) and `backend/models/yolo26s(640).pt` (secondary), unchanged. Ensemble/WBF/TTA and preprocessing are covered by `tests/test_inference_models.py`.
+**Action:** enter/import values in the Render dashboard, redeploy after changes, and keep production CORS limited to the deployed frontend origin.
 
-CPU benchmark on this machine (device `cpu`, no CUDA available):
+### High — model weights are not shipped with the deployment
 
-- Model load: 4.43 s; warm-up: 5.79 s (one worker process, models loaded once).
-- Per-image ensemble latency: median **1088.76 ms**, min 1078.78 ms, max 1098.61 ms. Main model ~908–932 ms; secondary ~159–171 ms; fusion ~0.3–4.3 ms.
+The two inference files are ignored by Git (`backend/models/*.pt`, `.pth`, `.onnx`, `.engine`). `render.yaml` only sets their expected paths; it does not download or mount them.
 
-| Evaluation image | Resolution | Total latency | Raw detections | Decision | Categories |
-|------------------|------------|---------------|----------------|----------|------------|
-| `img_000012.jpg` | 600x600 | 1078.78 ms | 18 | damage_detected | D10, D20 |
-| `img_000044.jpg` | 720x720 | 1097.15 ms | 26 | manual_review | none above floor |
-| `img_000052.jpg` | 600x600 | 1098.61 ms | 67 | damage_detected | D00, D10 |
-| `img_000099.jpg` | 600x600 | 1080.37 ms | 6 | no_damage_detected | none |
+**Impact:** the worker starts without usable models and inference jobs fail with `ModelLoadError` unless files are placed on the service filesystem first.
 
-Degraded-input checks on `img_000012.jpg`: blurred image produced `blurry_image`; darkened image produced `blurry_image`, `too_dark`, `low_contrast`. The quality gate routes such images to manual review. Preprocessing/downscale and ensemble/WBF/TTA behavior are unit-tested; additional resolutions are handled through `INFERENCE_MAX_WORKING_DIMENSION` and tested in the model suite.
+**Action:** provision the exact files from private object storage during build/startup or attach a persistent disk. Verify checksums and run one real inference before enabling users.
 
-### Evaluation dataset and metric limitation
+### High — ML build footprint is large for the selected Render plan
 
-There is **no labeled evaluation dataset or train/validation/test split** in the repository. Available images are 5 unlabeled fixtures in `backend/tests/fixtures/` (`hero_road.jpg`, `img_000012.jpg`, `img_000044.jpg`, `img_000052.jpg`, `img_000099.jpg`). Four of them were used above only for latency and qualitative output. Therefore **precision, recall, F1, mAP@50, per-class performance and false-negative rate are not measurable** and are deliberately not claimed. A labeled split with ground-truth boxes/classes is required before any accuracy claim or model-change comparison.
+`backend/requirements.txt` installs Torch, TorchVision, and Ultralytics. The dependency set is large; the Render build previously reported a multi-gigabyte installation.
 
-## 6. Security audit findings
+**Impact:** long builds, high disk/RAM use, and possible failures on a small CPU service. Both API and worker install the full ML stack.
 
-Resolved in this audit:
+**Action:** use a dedicated worker requirements/image, pin CPU-only wheels from the appropriate index, and avoid installing inference-only packages in the API service where possible. Confirm final image size and memory use.
 
-- Private file access now requires verified bearer user or valid signed URL, with owner/jurisdiction checks and 401/403 behavior.
-- Authority jurisdiction listing scoped to own jurisdiction.
-- Stricter auth/report rate limits.
-- Production rejects weak/default `SECRET_KEY`; security headers and HSTS added for production.
-- Row locks added for ticket/repair concurrent mutations.
-- React Router upgraded; `npm audit --omit=dev` → 0 vulnerabilities.
+### High — no live production-like integration test
 
-Checked and no issue found:
+The suite uses application fixtures and local/mocked services. It does not prove Render can reach Supabase over the pooler, authenticate with Supabase JWTs, access Storage, connect to Redis, or execute an RQ job with provisioned models.
 
-- Passwords hashed; JWT access/refresh handling; role guards on protected routes.
-- Upload size/type validation and image probing tested.
-- No raw SQL injection patterns; ORM queries parameterized.
-- React escapes rendered text; no `dangerouslySetInnerHTML`.
-- CSRF not applicable to Authorization-header JSON API; CORS is origin-restricted by config.
-- GPS/contact data returned through scoped serializers; public routes limited; no secret values hardcoded in source; `.env` and weights ignored by `.gitignore`.
+**Impact:** configuration, TLS, permission, and service-to-service failures may appear only after deployment.
 
-Residual risks / limitations:
+**Action:** run a staging smoke test covering health, wake-up, login, upload, report creation, queued inference, result retrieval, and worker recovery.
 
-- Access and refresh tokens are stored in browser `localStorage`, so any future XSS would expose them. Prefer HttpOnly cookies/short-lived tokens in a future pass.
-- Rate limiting is shared through Redis in production. If Redis is down, the limiter logs a warning and falls back to process-local memory, so limits are weaker during that outage. Check that Redis is reachable when auth endpoints feel slow or behave inconsistently.
-- Supabase signed URLs are bearerless capability URLs until expiry by design; keep TTL short.
-- No Content-Security-Policy header is configured in `vercel.json`; add one after testing Leaflet/inline styles.
-- Live Supabase auth/JWT/storage and PostgreSQL RLS-like jurisdiction behavior were not exercised against the real cloud services.
-- No independent penetration test or browser visual QA was performed.
+### Resolved — outbox relay runs once per API process
 
-## 7. Performance observations
+`backend/app/__init__.py` starts `_maybe_start_outbox_relay()`, and `backend/app/services/inference/relay.py` creates a daemon thread. Render runs Gunicorn with two workers, so two relay threads poll the same database.
 
-- Frontend list pages paginate (reports 10, tickets 15, users 10, audit 15, notifications 12, investigation 50); images are loaded via URLs rather than embedded lists. Vite main bundle is ~1.34 MB minified (348 KB gzip), which triggers the >500 KB chunk warning; code splitting is a future optimization.
-- `dashboard_service` and `analytics_service` load scoped ticket sets for aggregate calculations; this is acceptable at current demo scale but should be reviewed with large production datasets. Road segment serialization computes health per segment; monitor query counts at scale.
-- Two-model CPU inference costs about 1.1 s per image; scale dedicated workers horizontally (each loads models once) rather than adding inference to the API process. Memory should be sized for both models (~20 MB weights each plus PyTorch runtime overhead).
-- Queue processing is asynchronous; API calls do not block on inference. Use the measured latency to size workers and do not assume GPU availability.
+The job code is intended to be safe when called repeatedly, and the worker also performs recovery, so duplicate jobs are not proven here. It does create duplicated polling and complicates process lifecycle behavior.
 
-## 8. Deployment readiness
+**Resolution:** `render.yaml` now sets `OUTBOX_RELAY_ENABLED=false` for the web service. The dedicated inference worker continues the heartbeat/recovery sweep, while request handlers can still dispatch newly-created jobs. Monitor duplicate enqueue attempts after deployment.
 
-Prepared artifacts:
+### Medium — browser tokens are stored in `localStorage`
 
-- `backend/Dockerfile` + `.dockerignore` (Gunicorn API image; same image runs migrations and inference worker with different commands).
-- `docker-compose.yml`: PostGIS 16-3.4, Redis 7 with AOF, one-shot `db upgrade && seed`, API with health check, dedicated worker with read-only model volume and memory limit.
-- `render.yaml`: API web service + worker blueprint with health check path and env wiring.
-- `frontend/vercel.json`: SPA rewrite and security headers.
-- `.gitignore`: excludes `.env`, uploads, Python/frontend build artifacts and large model weights.
-- README + `docs/DEPLOYMENT.md`: setup, env vars, Supabase bucket/auth configuration, migrations, model provisioning and verification hashes.
+`frontend/src/services/api.ts` stores access and refresh tokens in `localStorage`.
 
-Checks not performed here (must be done in staging before production sign-off): live PostgreSQL/PostGIS migration, live Supabase auth/storage, live Redis/RQ worker restart, Docker image build/run, Render/Vercel deploy, TLS/CORS smoke test, browser/mobile visual QA, and concurrent-authority race on PostgreSQL. The multi-worker rate-limit check was done locally against Redis 8.12.2 and against the live Upstash Redis from `backend/.env` (see above); repeat it in staging.
+**Impact:** a successful XSS can read the tokens and impersonate a user.
 
-Model weights are not in source control and must be supplied to the deployment environment from secure storage into `backend/models/` (or mounted at `/app/models`), then hash-verified. Never expose `SUPABASE_SECRET_KEY` or database credentials to the frontend.
+**Action:** consider HttpOnly, Secure, SameSite cookie-based refresh/session handling. At minimum, maintain strict output encoding, dependency hygiene, and a strong CSP.
 
-## 9. Known limitations
+### Resolved — Content Security Policy was not enforced
 
-- No labeled ML evaluation data → no accuracy/precision/recall/F1/mAP claims.
-- No live cloud/GPU/docker execution in this environment.
-- Rate limiter depends on Redis for strict cross-worker limits; the memory fallback is single-process only.
-- Tokens in `localStorage`.
-- Large frontend bundle warning (>500 KB).
-- High-concurrency load testing and Redis/PostgreSQL crash tests remain to be run. The local two-process Redis limit check passed at 30 concurrent requests.
-- Docker Compose uses production settings and requires real Supabase/secret environment values; local SQLite setup remains the quick-start path.
+The backend sets `nosniff`, `DENY`, referrer policy, Permissions Policy, and production HSTS, but no `Content-Security-Policy` is configured.
+
+**Impact:** browser-side injection has fewer containment controls, especially with localStorage tokens.
+
+**Resolution:** `frontend/vercel.json` now emits a baseline CSP covering same-origin scripts, styles, images, fonts, API connections, and frame/form restrictions. Revisit `connect-src` if the deployed API uses a non-HTTPS development origin.
+
+### Medium — rate limiting depends on Redis in production
+
+Production correctly rejects a non-Redis rate-limit backend, while local/degraded operation can fall back to process-local memory.
+
+**Impact:** process-local limits are not shared across Render instances.
+
+**Action:** keep `RATE_LIMIT_BACKEND=redis` and a reachable `REDIS_URL` on every production service; alert on Redis loss.
+
+### Medium — migration/start command is operationally brittle
+
+The Render web start command runs migrations, seed data, and Gunicorn in one shell command:
+
+```text
+flask --app app db upgrade && flask --app app seed && gunicorn ...
+```
+
+Any migration or seed failure means the web process never binds a port. The PostGIS migration was updated for the Supabase ownership/event-trigger failure, but it has not been run against the production database in this audit.
+
+**Action:** test migrations on a staging clone first. Consider a separate pre-deploy migration job, with backups and a rollback procedure.
+
+### Medium — local defaults can be unsafe if copied to production
+
+The code supports local SQLite/automatic queue behavior and localhost CORS defaults. Production validation rejects several unsafe combinations, but copying a local environment wholesale can still produce incorrect origins, disabled inference, or missing cloud settings.
+
+**Action:** maintain a checked, non-secret production variable checklist and validate it before each Render deploy.
+
+### Low — frontend bundle is above Vite's warning threshold
+
+The production JavaScript bundle is approximately 1.34 MB uncompressed and 348 KB gzip, triggering Vite's large-chunk warning.
+
+**Action:** lazy-load large routes, split vendor-heavy modules, and recheck bundle size after feature releases.
+
+### Low — no formal ML quality baseline is present
+
+The pipeline has unit coverage and explainable scoring code, but the audit did not find a versioned labeled evaluation set or acceptance metrics for the detector models.
+
+**Impact:** deployment can be technically healthy while prediction quality regresses unnoticed.
+
+**Action:** version a privacy-safe validation set and publish precision/recall, confidence, latency, and failure-rate thresholds.
+
+## Positive controls already present
+
+- Production requires Redis/RQ and a strong `SECRET_KEY`.
+- Production rate limiting is required to use Redis.
+- The wake-up endpoint is implemented and can be protected with `WAKEUP_TOKEN`.
+- Request IDs and structured request logging are present.
+- Security response headers and production HSTS are set.
+- Transactional outbox and stale-job recovery paths are covered by tests.
+- The migration checks for an existing PostGIS extension before creating it.
+- Local dependency consistency and frontend production build checks pass.
+
+## Fixes applied in this audit
+
+- Disabled the Render web-service outbox relay so Gunicorn workers do not each start a polling thread; recovery remains on the dedicated worker.
+- Added a baseline CSP to the Vercel frontend headers.
+- Re-ran the backend suite: 154 tests passed.
+- Re-ran the frontend production build successfully; the existing large-bundle warning remains.
+
+## Release checklist
+
+1. Rotate the exposed Supabase database password and update Render `DATABASE_URL` using the pooler URL with the password URL-encoded.
+2. Populate every `sync: false` variable in `render.yaml` on the web service and inherit it to the worker where required.
+3. Set production `CORS_ORIGINS` to the exact frontend origin(s), not localhost.
+4. Set a random `WAKEUP_TOKEN` if the wake endpoint should not be public.
+5. Provision and checksum both model files on the worker.
+6. Run `flask --app app db upgrade` against staging, then deploy.
+7. Execute health → wake-up → auth → upload → report → queued inference → result.
+8. Monitor migration errors, Redis connectivity, worker heartbeats, model-load failures, and duplicate dispatches.
+
+## Recommended priority order
+
+**P0:** rotate the exposed credential; populate and verify Render secrets; provision model weights.  
+**P1:** run a staging end-to-end deployment; reduce/split the ML image; define relay ownership.  
+**P2:** add CSP and evaluate cookie-based sessions; add ML quality gates.  
+**P3:** split frontend chunks and add browser/mobile performance checks.
+
