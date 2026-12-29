@@ -450,7 +450,9 @@ def test_road_segment_association_and_unassigned_reports(client, world):
     )
     assert segment.status_code == 201, segment.get_json()
     segment_data = segment.get_json()["data"]
-    assert segment_data["condition_score"] == 100.0
+    # A new road with no tickets, no evidence and no inspection is not assessed (never a perfect score).
+    assert segment_data["condition_score"] is None
+    assert segment_data["health"]["health_grade"] == "not_assessed"
     assert segment_data["active_ticket_count"] == 0
 
     near = _submit(client, citizen, world["jurisdiction_a"].id, lat=12.9716, lng=77.5946)
