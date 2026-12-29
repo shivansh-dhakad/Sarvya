@@ -48,11 +48,11 @@ def _manual_review_payload(report: Report) -> dict:
 
 
 def _default_ensemble_metadata() -> dict:
-    """Static ensemble description used before any prediction exists (from settings only)."""
+    """Static single-model description used before any prediction exists."""
     settings = get_inference_settings()
     return {
         "preset": "final",
-        "strategy": "two-model YOLO26s ensemble with Weighted Box Fusion",
+        "strategy": "single YOLO26s 1024 model",
         "main": {
             "role": "main",
             "weights_file": Path(settings.main_weights).name,
@@ -61,22 +61,6 @@ def _default_ensemble_metadata() -> dict:
             "nms_iou": settings.nms_iou,
             "raw_conf": settings.raw_conf,
             "max_det": settings.max_detections,
-        },
-        "secondary": {
-            "role": "secondary",
-            "weights_file": Path(settings.secondary_weights).name,
-            "imgsz": settings.secondary_imgsz,
-            "tta": False,
-            "nms_iou": settings.nms_iou,
-            "raw_conf": settings.raw_conf,
-            "max_det": settings.max_detections,
-        },
-        "fusion": {
-            "method": "weighted_box_fusion",
-            "iou_threshold": settings.wbf_iou,
-            "model_weights": list(settings.wbf_weights),
-            "max_detections": settings.max_detections,
-            "score_rule": "mean(member scores) x (members / models)",
         },
         "class_mapping": {str(index): code for index, code in enumerate(settings.class_codes)},
         "class_labels": {code: damage_label(code) for code in settings.class_codes},
@@ -89,7 +73,6 @@ def _default_model_versions() -> dict:
     settings = get_inference_settings()
     return {
         "main": f"{Path(settings.main_weights).name}@imgsz{settings.main_imgsz}{'+tta' if settings.main_tta else ''}",
-        "secondary": f"{Path(settings.secondary_weights).name}@imgsz{settings.secondary_imgsz}",
     }
 
 

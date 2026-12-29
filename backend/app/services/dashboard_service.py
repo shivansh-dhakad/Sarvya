@@ -604,7 +604,6 @@ def admin_monitoring() -> dict:
         "model_versions": {
             "configured": {
                 "main_weights": health.get("engine", {}).get("main_weights"),
-                "secondary_weights": health.get("engine", {}).get("secondary_weights"),
                 "device": health.get("engine", {}).get("configured_device"),
             },
             "observed": sorted(observed_versions),

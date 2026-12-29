@@ -154,16 +154,12 @@ class BaseConfig:
     INFERENCE_DEVICE = os.getenv("INFERENCE_DEVICE", "auto").strip().lower()
     # Existing weights, kept under their original file names (never renamed or modified).
     INFERENCE_MAIN_WEIGHTS = os.getenv("INFERENCE_MAIN_WEIGHTS", str(BASE_DIR / "models" / "yolo26s(1024).pt"))
-    INFERENCE_SECONDARY_WEIGHTS = os.getenv("INFERENCE_SECONDARY_WEIGHTS", str(BASE_DIR / "models" / "yolo26s(640).pt"))
     INFERENCE_MAIN_IMGSZ = _env_int("INFERENCE_MAIN_IMGSZ", 1088)          # main model inference size
-    INFERENCE_SECONDARY_IMGSZ = _env_int("INFERENCE_SECONDARY_IMGSZ", 640)  # second model inference size
-    INFERENCE_MAIN_TTA = _env_bool("INFERENCE_MAIN_TTA", True)              # TTA on the main model only
+    INFERENCE_MAIN_TTA = _env_bool("INFERENCE_MAIN_TTA", True)
     INFERENCE_NMS_IOU = float(os.getenv("INFERENCE_NMS_IOU", "0.45"))
     INFERENCE_RAW_CONF = float(os.getenv("INFERENCE_RAW_CONF", "0.001"))   # candidate floor fed to WBF
     INFERENCE_CONFIDENCE_THRESHOLD = float(os.getenv("INFERENCE_CONFIDENCE_THRESHOLD", "0.25"))
     INFERENCE_LOW_CONFIDENCE_FLOOR = float(os.getenv("INFERENCE_LOW_CONFIDENCE_FLOOR", "0.10"))
-    INFERENCE_WBF_IOU = float(os.getenv("INFERENCE_WBF_IOU", "0.55"))
-    INFERENCE_WBF_WEIGHTS = [float(value) for value in _env_list("INFERENCE_WBF_WEIGHTS", "1.0,1.0")]
     INFERENCE_MAX_DETECTIONS = _env_int("INFERENCE_MAX_DETECTIONS", 100)
     INFERENCE_CLASS_CODES = _env_list("INFERENCE_CLASS_CODES", "D00,D10,D20,D40")
     INFERENCE_WARMUP_ENABLED = _env_bool("INFERENCE_WARMUP_ENABLED", True)

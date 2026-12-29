@@ -22,6 +22,12 @@ def create_app(config_name: str | None = None, overrides: dict | None = None) ->
 
     if app.config.get("ENVIRONMENT") == "production":
         # Phase 2: production inference runs on Redis + RQ with the dedicated worker.
+        # `auto` is useful for local development, but production must always use
+        # the shared RQ queue. Normalize it here as well as in ProductionConfig
+        # so deployment overrides cannot make the process exit before binding
+        # Render's port.
+        if str(app.config.get("QUEUE_BACKEND") or "").strip().lower() == "auto":
+            app.config["QUEUE_BACKEND"] = "rq"
         if not app.config.get("REDIS_URL"):
             raise RuntimeError("REDIS_URL is required in production (inference jobs use Redis + RQ).")
         if (app.config.get("QUEUE_BACKEND") or "").lower() != "rq":

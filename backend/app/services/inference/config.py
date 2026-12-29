@@ -1,9 +1,4 @@
-"""Inference settings (read from app config / environment, with safe defaults).
-
-The default values reproduce the reference pipeline of the DataSprint 2.0 repo:
-main YOLO26s @1088 with TTA, second YOLO26s @640, NMS IoU 0.45, raw conf 0.001,
-Weighted Box Fusion with IoU 0.55 and equal model weights (1 : 1), top 100 boxes.
-"""
+"""Inference settings for the single YOLO26s 1024 model pipeline."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -23,16 +18,12 @@ class InferenceSettings:
     enabled: bool = True
     device: str = "auto"
     main_weights: str = ""
-    secondary_weights: str = ""
     main_imgsz: int = 1088
-    secondary_imgsz: int = 640
     main_tta: bool = True
     nms_iou: float = 0.45
     raw_conf: float = 0.001
     confidence_threshold: float = 0.25
     low_confidence_floor: float = 0.10
-    wbf_iou: float = 0.55
-    wbf_weights: tuple[float, ...] = (1.0, 1.0)
     max_detections: int = 100
     class_codes: tuple[str, ...] = DEFAULT_CLASS_CODES
     warmup_enabled: bool = True
@@ -65,9 +56,6 @@ class InferenceSettings:
 
 def settings_from_config(config) -> InferenceSettings:
     """Build immutable settings from a Flask config mapping."""
-    weights = tuple(float(value) for value in (config.get("INFERENCE_WBF_WEIGHTS") or [1.0, 1.0]))
-    if len(weights) != 2:
-        weights = (1.0, 1.0)
     codes = tuple(config.get("INFERENCE_CLASS_CODES") or DEFAULT_CLASS_CODES)
     if len(codes) != 4:
         codes = DEFAULT_CLASS_CODES
@@ -76,16 +64,12 @@ def settings_from_config(config) -> InferenceSettings:
         enabled=bool(config.get("INFERENCE_ENABLED", True)),
         device=str(config.get("INFERENCE_DEVICE", "auto")),
         main_weights=str(config.get("INFERENCE_MAIN_WEIGHTS", "")),
-        secondary_weights=str(config.get("INFERENCE_SECONDARY_WEIGHTS", "")),
         main_imgsz=int(config.get("INFERENCE_MAIN_IMGSZ", 1088)),
-        secondary_imgsz=int(config.get("INFERENCE_SECONDARY_IMGSZ", 640)),
         main_tta=bool(config.get("INFERENCE_MAIN_TTA", True)),
         nms_iou=float(config.get("INFERENCE_NMS_IOU", 0.45)),
         raw_conf=float(config.get("INFERENCE_RAW_CONF", 0.001)),
         confidence_threshold=float(config.get("INFERENCE_CONFIDENCE_THRESHOLD", 0.25)),
         low_confidence_floor=float(config.get("INFERENCE_LOW_CONFIDENCE_FLOOR", 0.10)),
-        wbf_iou=float(config.get("INFERENCE_WBF_IOU", 0.55)),
-        wbf_weights=weights,
         max_detections=int(config.get("INFERENCE_MAX_DETECTIONS", 100)),
         class_codes=codes,
         warmup_enabled=bool(config.get("INFERENCE_WARMUP_ENABLED", True)),
