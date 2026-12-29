@@ -62,7 +62,17 @@ def upgrade():
     bind = op.get_bind()
     is_postgres = bind.dialect.name == "postgresql"
     if is_postgres:
-        op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
+        # Supabase already provisions PostGIS. Re-running CREATE EXTENSION on
+        # an existing Supabase extension can fire its managed RLS event trigger
+        # against spatial_ref_sys, which the application role does not own.
+        # Only attempt creation when the extension is genuinely absent.
+        postgis_installed = bool(
+            bind.execute(
+                sa.text("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis')")
+            ).scalar()
+        )
+        if not postgis_installed:
+            op.execute("CREATE EXTENSION IF NOT EXISTS postgis")
 
     # ------------------------------------------------------------------ jurisdictions
     op.create_table(
