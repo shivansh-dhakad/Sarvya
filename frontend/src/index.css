@@ -47,6 +47,17 @@
   border-radius: 0.75rem;
 }
 
+/* Tailwind Preflight applies `max-width: 100%` and `height: auto` to every
+   image. Leaflet positions raster tiles as 256px layers, so keep those rules
+   from stretching individual OSM tiles across the map container. */
+.leaflet-container .leaflet-tile-pane img.leaflet-tile,
+.leaflet-container img.leaflet-tile {
+  width: 256px !important;
+  height: 256px !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
 /* Landing page entrance & scroll-reveal animations */
 @keyframes sarvya-fade-up {
   from {
