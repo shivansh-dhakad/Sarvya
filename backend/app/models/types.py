@@ -37,6 +37,39 @@ def _wkb_point_to_geopoint(value) -> GeoPoint | None:
     return GeoPoint(lat=float(y), lng=float(x))
 
 
+_pg_geography_class = None
+
+
+def _get_pg_geography_class():
+    """Build a PostGIS Geography subclass that decodes POINT results to GeoPoint."""
+    global _pg_geography_class
+    if _pg_geography_class is None:
+        from geoalchemy2 import Geography as PostGISGeography
+
+        class _PgGeography(PostGISGeography):
+            def result_processor(self, dialect, coltype):
+                base = super().result_processor(dialect, coltype)
+                if self.geometry_type.upper() != "POINT":
+                    return base
+
+                def process(value):
+                    element = base(value) if base is not None else value
+                    if element is None:
+                        return None
+                    try:
+                        point = _wkb_point_to_geopoint(element)
+                    except Exception:  # noqa: BLE001 - never fail a read on geometry decoding
+                        point = None
+                    if point is not None:
+                        return point
+                    return parse_point_wkt(str(getattr(element, "data", element)))
+
+                return process
+
+        _pg_geography_class = _PgGeography
+    return _pg_geography_class
+
+
 class Geography(TypeDecorator):
     impl = Text
     cache_ok = True
@@ -48,10 +81,9 @@ class Geography(TypeDecorator):
 
     def load_dialect_impl(self, dialect):
         if dialect.name == "postgresql":
-            from geoalchemy2 import Geography as PostGISGeography
-
+            pg_class = _get_pg_geography_class()
             return dialect.type_descriptor(
-                PostGISGeography(geometry_type=self.geometry_type, srid=self.srid, spatial_index=False)
+                pg_class(geometry_type=self.geometry_type, srid=self.srid, spatial_index=False)
             )
         return dialect.type_descriptor(Text())
 
@@ -69,8 +101,8 @@ class Geography(TypeDecorator):
         return wkt
 
     def process_result_value(self, value, dialect):
-        if value is None:
-            return None
+        if value is None or isinstance(value, GeoPoint):
+            return value
         if dialect.name == "postgresql":
             if self.geometry_type == "POINT":
                 try:
