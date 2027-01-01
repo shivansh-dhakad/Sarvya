@@ -6,10 +6,35 @@ indexes are created in the Alembic migration for PostgreSQL.
 """
 from __future__ import annotations
 
+import struct
+
 from sqlalchemy import Text
 from sqlalchemy.types import TypeDecorator
 
 from app.utils.geo import GeoPoint, geojson_to_wkt, parse_point_wkt
+
+
+def _wkb_point_to_geopoint(value) -> GeoPoint | None:
+    """Parse a WKB/EWKB POINT value (bytes, memoryview, hex string or WKBElement) without shapely."""
+    data = getattr(value, "data", value)
+    if isinstance(data, memoryview):
+        data = data.tobytes()
+    elif isinstance(data, str):
+        try:
+            data = bytes.fromhex(data.strip())
+        except ValueError:
+            return None
+    data = bytes(data)
+    if len(data) < 21 or data[0] not in (0, 1):
+        return None
+    endian = "<" if data[0] == 1 else ">"
+    geom_type = struct.unpack(endian + "I", data[1:5])[0]
+    # EWKB flags: 0x20000000 = SRID present, 0x80000000 = Z, 0x40000000 = M.
+    offset = 9 if geom_type & 0x20000000 else 5
+    if (geom_type & 0x0FFFFFFF) != 1 or len(data) < offset + 16:
+        return None
+    x, y = struct.unpack(endian + "dd", data[offset:offset + 16])
+    return GeoPoint(lat=float(y), lng=float(x))
 
 
 class Geography(TypeDecorator):
@@ -47,14 +72,16 @@ class Geography(TypeDecorator):
         if value is None:
             return None
         if dialect.name == "postgresql":
-            try:
-                from geoalchemy2.shape import to_shape
-            except Exception:  # pragma: no cover - geoalchemy2 missing
-                return value
-            shape = to_shape(value)
             if self.geometry_type == "POINT":
-                return GeoPoint(lat=float(shape.y), lng=float(shape.x))
-            return shape
+                try:
+                    point = _wkb_point_to_geopoint(value)
+                except Exception:  # noqa: BLE001 - never fail a read on geometry decoding
+                    point = None
+                if point is not None:
+                    return point
+                # Last resort: WKT text (e.g. EWKT returned by a proxy).
+                return parse_point_wkt(str(getattr(value, "data", value)))
+            return value
         if self.geometry_type == "POINT":
             return parse_point_wkt(str(value))
         return str(value)
