@@ -25,6 +25,7 @@ import {
   type PendingReportDraft,
 } from "../../utils/draftStore";
 import { analyzeImageQuality, type ImageQualityReport } from "../../utils/imageQuality";
+import { readExifGps } from "../../utils/exifGps";
 
 type PhotoSlot = "context" | "detail";
 
@@ -220,43 +221,75 @@ export function NewReportPage() {
     else setDetailSlot(EMPTY_SLOT);
   };
 
-  const requestGps = () => {
+  const getGpsPosition = (options: PositionOptions) =>
+    new Promise<GeolocationPosition>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, options);
+    });
+
+  const applyGpsPosition = (position: GeolocationPosition) => {
+    const lat = position.coords.latitude;
+    const lng = position.coords.longitude;
+    const acc = Math.round(position.coords.accuracy);
+    setLatitude(lat.toFixed(6));
+    setLongitude(lng.toFixed(6));
+    setGpsAccuracyM(acc);
+    setLocationSource("gps");
+    setLocationCapturedAt(new Date(position.timestamp || Date.now()).toISOString());
+    setErrors((curr) => ({ ...curr, coords: undefined }));
+    setLocating(false);
+    if (acc > 60) {
+      setGpsMessage({
+        tone: "warning",
+        text: format(dict.reportForm.gpsPoorAccuracy, { m: acc }),
+      });
+    } else {
+      setGpsMessage({
+        tone: "success",
+        text: format(dict.reportForm.gpsAccuracy, { m: acc }),
+      });
+    }
+  };
+
+  const applyExifLocation = (lat: number, lng: number) => {
+    setLatitude(lat.toFixed(6));
+    setLongitude(lng.toFixed(6));
+    setGpsAccuracyM(null);
+    setLocationSource("manual");
+    setLocationCapturedAt(new Date().toISOString());
+    setErrors((curr) => ({ ...curr, coords: undefined }));
+    setGpsMessage({ tone: "info", text: dict.reportForm.exifLocationFound });
+  };
+
+  // Resolve the device position. Falls back to a cached / network fix when the
+  // high-accuracy attempt times out. Returns null when permission is denied.
+  const resolveGpsPosition = async (): Promise<GeolocationPosition | null> => {
+    if (!("geolocation" in navigator)) return null;
+    try {
+      return await getGpsPosition({ enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+    } catch (firstError) {
+      if ((firstError as GeolocationPositionError | undefined)?.code === 1) return null;
+      try {
+        return await getGpsPosition({ enableHighAccuracy: false, timeout: 12000, maximumAge: 60000 });
+      } catch {
+        return null;
+      }
+    }
+  };
+
+  const requestGps = async () => {
     if (!("geolocation" in navigator)) {
       setGpsMessage({ tone: "warning", text: dict.reportForm.gpsDeniedFallback });
       return;
     }
     setLocating(true);
-    setGpsMessage(null);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const lat = position.coords.latitude;
-        const lng = position.coords.longitude;
-        const acc = Math.round(position.coords.accuracy);
-        setLatitude(lat.toFixed(6));
-        setLongitude(lng.toFixed(6));
-        setGpsAccuracyM(acc);
-        setLocationSource("gps");
-        setLocationCapturedAt(new Date(position.timestamp || Date.now()).toISOString());
-        setErrors((curr) => ({ ...curr, coords: undefined }));
-        setLocating(false);
-        if (acc > 60) {
-          setGpsMessage({
-            tone: "warning",
-            text: format(dict.reportForm.gpsPoorAccuracy, { m: acc }),
-          });
-        } else {
-          setGpsMessage({
-            tone: "success",
-            text: format(dict.reportForm.gpsAccuracy, { m: acc }),
-          });
-        }
-      },
-      () => {
-        setLocating(false);
-        setGpsMessage({ tone: "warning", text: dict.reportForm.gpsDeniedFallback });
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
-    );
+    setGpsMessage({ tone: "info", text: dict.reportForm.locating });
+    const position = await resolveGpsPosition();
+    if (position) {
+      applyGpsPosition(position);
+      return;
+    }
+    setLocating(false);
+    setGpsMessage({ tone: "warning", text: dict.reportForm.gpsDeniedFallback });
   };
 
   const handleManualPick = (lat: number, lng: number) => {
@@ -272,13 +305,42 @@ export function NewReportPage() {
     });
   };
 
-  // Fetch the location automatically as soon as the first photo is captured or uploaded.
+  // Auto-select the location as soon as a photo is captured or uploaded.
+  // Order: device GPS, then the photo's own EXIF GPS data, then a manual map hint.
+  // The value is stored in the form state and saved with the report on submit.
+  const autoLocationPhotoRef = useRef<File | null>(null);
   useEffect(() => {
-    if (!contextSlot.file && !detailSlot.file) return;
+    const photo = contextSlot.file ?? detailSlot.file;
+    if (!photo) return;
     if (locationCapturedAt || (latitude !== "" && longitude !== "")) return;
-    requestGps();
+    if (autoLocationPhotoRef.current === photo) return;
+    autoLocationPhotoRef.current = photo;
+    let cancelled = false;
+    setLocating(true);
+    setGpsMessage({ tone: "info", text: dict.reportForm.locating });
+    void (async () => {
+      const position = await resolveGpsPosition();
+      if (cancelled) return;
+      if (position) {
+        applyGpsPosition(position);
+        return;
+      }
+      const exif = await readExifGps(photo);
+      if (cancelled) return;
+      if (exif) {
+        applyExifLocation(exif.latitude, exif.longitude);
+        setLocating(false);
+        return;
+      }
+      setLocating(false);
+      autoLocationPhotoRef.current = null;
+      setGpsMessage({ tone: "warning", text: dict.reportForm.gpsDeniedFallback });
+    })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contextSlot.file, detailSlot.file]);
+  }, [contextSlot.file, detailSlot.file, locationCapturedAt, latitude, longitude]);
 
   const parsedLat = latitude !== "" && !Number.isNaN(Number(latitude)) ? Number(latitude) : null;
   const parsedLng = longitude !== "" && !Number.isNaN(Number(longitude)) ? Number(longitude) : null;

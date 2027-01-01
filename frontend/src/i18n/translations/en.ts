@@ -201,6 +201,7 @@ export const en = {
     gpsAccuracy: "Accuracy: ±{m} m",
     gpsPoorAccuracy: "GPS signal accuracy is low (±{m} m). You can wait for a better lock or adjust the pin manually.",
     gpsDeniedFallback: "GPS is unavailable or permission was denied. Select the location manually on the map below — it will be marked as unverified.",
+    exifLocationFound: "Location was taken from the photo's GPS data. It is marked as unverified — tap the map to correct it if needed.",
     manualMapHint: "Tap the map to place or move the damage pin. Manually selected locations are visibly marked unverified.",
     manualToggle: "Select location manually on map",
     latitude: "Latitude",
